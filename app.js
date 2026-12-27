@@ -1,0 +1,330 @@
+import { firebaseConfig } from './config.js';
+import { createLocalStore, COLLECTIONS } from './store.js';
+import { toKey, nextPayday, formatKey, greeting, season } from './dates.js';
+
+// [id, label, icon, phase, what is coming]
+const SECTIONS = [
+  ['home', 'Home', '🎀', 1],
+  ['calendar', 'Calendar', '📅', 2, 'Year, month, week and day views from January 2027, repeating events, time blocks, import and export.'],
+  ['tasks', 'Tasks', '✓', 2, 'Quick-add, repeating tasks, subtasks, priorities, focus timer and reminders.'],
+  ['money', 'Money', '💌', 3, 'Accounts, biweekly paycheck budget, safe-to-spend, bills, savings, debt, your car loan and lessons.'],
+  ['house', 'Household', '🏡', 4, 'Rotating chores, 5/10/15-minute resets, shared expenses, inventory and projects.'],
+  ['car', 'My Kicks', '🚗', 4, 'Maintenance, mileage, insurance, registration, warranty and GAP details.'],
+  ['pets', 'Pets', '🐾', 4, 'Profiles, feeding, medication, vet records and supplies.'],
+  ['meals', 'Meals', '🍓', 4, 'Weekly meals, low-energy options, grocery lists and pantry.'],
+  ['work', 'Work', '💼', 4, 'Shifts, hours, pay estimates, applications and career goals.'],
+  ['guard', 'Winter Guard', '🚩', 4, 'Practices, competitions, choreography notes and packing lists.'],
+  ['wellness', 'Wellness', '🌿', 5, 'Routines, sleep, water, meals, mood and gentle habit tracking.'],
+  ['people', 'People', '💕', 5, 'Birthdays, date and gift ideas, wish lists and memories.'],
+  ['goals', 'Goals', '🌷', 5, '2027 vision board, milestones and small wins.'],
+  ['resets', 'Resets', '🕯️', 5, 'Sunday, payday and monthly guided resets you can pause and resume.'],
+  ['notes', 'Notes', '📖', 5, 'Notebooks, journal, tags, search and document records.'],
+  ['assistant', 'Assistant', '✨', 6, 'Rule-based planning help and a privacy-conscious summary you can copy into Claude.'],
+  ['settings', 'Settings', '⚙️', 1],
+];
+const TABS = ['home', 'calendar', 'tasks', 'money'];
+const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
+const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
+
+let store, user, profile, braindump = [], unsubs = [], lastDay = toKey();
+const root = document.getElementById('app');
+
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value') el.value = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter(x => x != null && x !== false));
+  return el;
+}
+const card = (title, ...kids) => h('section', { class: 'card' }, title && h('h2', {}, title), ...kids);
+const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
+const select = (value, options, onchange, id) => {
+  const s = h('select', { onchange: e => onchange?.(e.target.value), id }, options.map(([v, l]) => h('option', { value: v }, l)));
+  s.value = value; return s;
+};
+
+function toast(message, action, run) {
+  document.querySelector('.toast')?.remove();
+  const t = h('div', { class: 'toast', role: 'status' }, h('span', {}, message),
+    action && h('button', { onclick: () => { run(); t.remove(); } }, action));
+  document.body.append(t);
+  setTimeout(() => t.remove(), 6000);
+}
+function confirmBox(text, yes, run) {
+  const d = h('dialog', {}, h('p', {}, text), h('div', { class: 'row' },
+    h('button', { class: 'ghost', onclick: () => d.remove() }, 'Cancel'),
+    h('button', { onclick: () => { d.remove(); run(); } }, yes)));
+  document.body.append(d); d.showModal();
+}
+
+function applyTheme() {
+  const p = profile || {}, el = document.documentElement;
+  const dark = p.mode === 'dark' || ((p.mode || 'system') === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  el.dataset.theme = dark ? 'dark' : 'light';
+  const accent = p.accent === 'custom' ? p.customAccent : ACCENTS[p.accent || 'rose'];
+  el.style.setProperty('--accent', accent || ACCENTS.rose);
+  el.style.setProperty('--on-accent', luminance(accent || ACCENTS.rose) > 0.2 ? '#2E251F' : '#FFFFFF');
+  const s = p.season === 'auto' ? season(new Date().getMonth()) : (p.season || 'none');
+  el.dataset.season = s;
+}
+export function luminance(hex) {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+const motif = () => MOTIFS[document.documentElement.dataset.season] || '✿';
+
+/* ---------- sign in ---------- */
+function authScreen() {
+  const email = h('input', { type: 'email', autocomplete: 'email', required: true });
+  const pass = h('input', { type: 'password', autocomplete: 'current-password', minlength: 8, required: true });
+  const msg = h('p', { class: 'msg', role: 'alert' });
+  let creating = false;
+  const submit = h('button', { type: 'submit' }, 'Sign in');
+  const nice = e => ({
+    'auth/invalid-credential': 'That email and password don’t match.',
+    'auth/email-already-in-use': 'That email already has an account. Try signing in.',
+    'auth/admin-restricted-operation': 'New accounts are turned off for this planner.',
+    'auth/network-request-failed': 'No connection. Check your internet and try again.',
+    'auth/weak-password': 'Please use a longer password.',
+  })[e.code] || e.message;
+  const toggle = h('button', { type: 'button', class: 'link', onclick: () => {
+    creating = !creating; submit.textContent = creating ? 'Create account' : 'Sign in';
+    toggle.textContent = creating ? 'I already have an account' : 'Create my account';
+  } }, 'Create my account');
+  root.replaceChildren(h('main', { class: 'gate' }, h('div', { class: 'card' }, brand(),
+    h('form', { onsubmit: async e => {
+      e.preventDefault(); msg.textContent = ''; submit.disabled = true;
+      try { await (creating ? store.signUp : store.signIn)(email.value, pass.value); }
+      catch (err) { msg.textContent = nice(err); }
+      submit.disabled = false;
+    } }, field('Email', email), field('Password (8+ characters)', pass), submit, msg),
+    toggle,
+    h('button', { type: 'button', class: 'link', onclick: async () => {
+      if (!email.value) return msg.textContent = 'Type your email first.';
+      try { await store.resetPassword(email.value); msg.textContent = 'If that account exists, a reset email is on its way.'; }
+      catch (err) { msg.textContent = nice(err); }
+    } }, 'Forgot password?'))));
+}
+
+const brand = () => h('div', { class: 'brand' }, h('span', { class: 'bow', 'aria-hidden': 'true' }, '🎀'),
+  h('h1', {}, 'Brooklynn’s Life Edit'), h('p', { class: 'hand' }, 'Creating a life that feels like mine'));
+
+/* ---------- first-time setup ---------- */
+function onboarding() {
+  const name = h('input', { id: 'ob-name', value: 'Brooklynn', required: true, maxlength: 40 });
+  const pay = h('input', { id: 'ob-pay', type: 'date' });
+  const mode = select('system', [['system', 'Match my device'], ['light', 'Light'], ['dark', 'Dark']]);
+  root.replaceChildren(h('main', { class: 'gate' }, h('div', { class: 'card' }, brand(),
+    h('p', {}, 'Three quick things. You can change all of them later.'),
+    h('form', { onsubmit: e => {
+      e.preventDefault();
+      store.saveProfile({ onboarded: true, name: name.value.trim() || 'Brooklynn', payAnchor: pay.value, mode: mode.value });
+    } }, field('What should I call you?', name), field('Your next payday (optional)', pay), field('Light or dark?', mode),
+      h('button', { type: 'submit' }, 'Open my planner')))));
+}
+
+/* ---------- layout ---------- */
+const route = () => { const r = location.hash.slice(4); return SECTIONS.some(s => s[0] === r) || r === 'more' ? r : 'home'; };
+const visible = () => SECTIONS.filter(s => !(profile.hidden || []).includes(s[0]));
+const navLink = ([id, label, icon]) => h('a', { href: '#go-' + id, 'aria-current': route() === id ? 'page' : null, 'aria-label': label, title: label },
+  h('span', { class: 'ico', 'aria-hidden': 'true' }, icon), h('span', { class: 'lbl' }, label));
+
+function shell() {
+  const r = route();
+  const side = h('nav', { class: 'side', 'aria-label': 'Sections' },
+    h('button', { class: 'ghost collapse', 'aria-label': 'Collapse or expand sidebar', onclick: () => {
+      store.saveProfile({ collapsed: !profile.collapsed });
+      document.querySelector('.layout').classList.toggle('collapsed');
+    } }, '☰'),
+    h('p', { class: 'hand lbl' }, 'Life Edit'), visible().map(navLink));
+  const tabs = visible().filter(s => TABS.includes(s[0]));
+  const bottom = h('nav', { class: 'bottom', 'aria-label': 'Main' }, tabs.map(navLink), navLink(['more', 'More', '⋯']));
+  const main = h('main', { id: 'main', tabindex: -1 });
+  const banner = store.mode === 'preview' && h('p', { class: 'banner' },
+    'Preview mode: saved on this device only. No sign-in or syncing until Firebase is connected.');
+  root.replaceChildren(h('div', { class: 'layout' + (profile.collapsed ? ' collapsed' : '') }, side,
+    h('div', {}, banner || '', h('p', { id: 'status', role: 'status' }), main)), bottom);
+  paintStatus();
+  if (r === 'home') homePage(main);
+  else if (r === 'settings') settingsPage(main);
+  else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
+    h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
+  else {
+    const [, label, icon, phase, about] = SECTIONS.find(s => s[0] === r);
+    main.append(h('h1', {}, label), card(null, h('p', { class: 'big', 'aria-hidden': 'true' }, icon),
+      h('p', {}, h('strong', {}, `Not built yet. Planned for Phase ${phase}.`)), h('p', {}, about),
+      h('p', {}, 'Need to remember something for here? Drop it in your brain dump.'),
+      h('a', { class: 'btn', href: '#go-home' }, 'Go to brain dump')));
+  }
+}
+
+/* ---------- home ---------- */
+function homePage(main) {
+  const today = toKey(), pay = nextPayday(profile.payAnchor, today);
+  const energy = profile.energy?.date === today ? profile.energy.level : null;
+  const input = h('input', { id: 'dump', placeholder: 'What’s on your mind?', 'aria-label': 'Add to brain dump', maxlength: 500, autocomplete: 'off' });
+  main.append(
+    h('header', {}, h('p', { class: 'hand' }, formatKey(today) + ' ' + motif()),
+      h('h1', {}, `${greeting(new Date().getHours())}, ${profile.name}`)),
+    h('div', { class: 'grid' },
+      card('How is your energy?', h('div', { class: 'row' }, [['low', 'Low 🌙'], ['normal', 'Normal ☁️'], ['productive', 'Productive ☀️']].map(([v, l]) =>
+        h('button', { class: 'chip', 'aria-pressed': String(energy === v), onclick: () => store.saveProfile({ energy: { date: today, level: v } }) }, l))),
+        h('p', { class: 'soft' }, energy === 'low' ? 'Small counts. Water, something to eat, and one tiny thing is enough.'
+          : energy ? 'Saved for today.' : 'No wrong answer.'),
+        h('p', { class: 'fine' }, 'This will filter your tasks once they arrive in Phase 2.')),
+      card('Payday', pay
+        ? [h('p', { class: 'count' }, pay.days === 0 ? 'Today!' : `${pay.days} day${pay.days === 1 ? '' : 's'}`),
+          h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
+        : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
+      h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
+        h('form', { class: 'row', onsubmit: e => {
+          e.preventDefault(); const text = input.value.trim(); if (!text) return;
+          input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
+        } }, input, h('button', { type: 'submit' }, 'Add')),
+        h('ul', { id: 'dumplist' }))));
+  paintDump();
+}
+
+function paintDump() {
+  const ul = document.getElementById('dumplist');
+  if (!ul || ul.querySelector('.editing')) return;
+  const items = [...braindump].sort((a, b) => a.done - b.done || b.created - a.created);
+  ul.replaceChildren(...(items.length ? items.map(dumpRow)
+    : [h('li', { class: 'empty' }, 'Nothing here yet. Get it out of your head; sort it later.')]));
+}
+function dumpRow(item) {
+  const { id, ...data } = item;
+  const text = h('span', { class: 'text' }, item.text);
+  const li = h('li', { class: item.done ? 'done' : '' },
+    h('input', { type: 'checkbox', checked: item.done, 'aria-label': 'Done: ' + item.text,
+      onchange: e => store.update('braindump', id, { done: e.target.checked }) }),
+    text,
+    h('button', { class: 'ghost', 'aria-label': 'Edit: ' + item.text, onclick: () => {
+      const box = h('input', { class: 'editing', value: item.text, 'aria-label': 'Edit item', maxlength: 500 });
+      let finished = false;
+      const finish = save => {
+        if (finished) return; finished = true; box.classList.remove('editing');
+        const v = box.value.trim(); box.replaceWith(text);
+        if (save && v && v !== item.text) store.update('braindump', id, { text: v });
+        paintDump();
+      };
+      box.addEventListener('keydown', e => { if (e.key === 'Enter') finish(true); if (e.key === 'Escape') finish(false); });
+      box.addEventListener('blur', () => finish(true));
+      text.replaceWith(box); box.focus();
+    } }, '✎'),
+    h('button', { class: 'ghost', 'aria-label': 'Delete: ' + item.text, onclick: () => {
+      store.remove('braindump', id); toast('Deleted.', 'Undo', () => store.put('braindump', id, data));
+    } }, '✕'));
+  return li;
+}
+
+/* ---------- settings ---------- */
+export function cleanBackup(json) {
+  if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
+  const items = (json.data.braindump || []).filter(i => /^[\w-]{1,100}$/.test(i.id) && typeof i.text === 'string')
+    .map(i => ({ id: i.id, text: i.text.slice(0, 500), done: !!i.done, created: Number(i.created) || Date.now() }));
+  const p = json.data.profile || {}, profile = {};
+  for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed'])
+    if (p[k] !== undefined) profile[k] = p[k];
+  if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
+  if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
+  return { profile, braindump: items };
+}
+
+function settingsPage(main) {
+  const set = patch => store.saveProfile(patch);
+  const name = h('input', { id: 'set-name', value: profile.name, maxlength: 40, onchange: e => set({ name: e.target.value.trim() || 'Brooklynn' }) });
+  const pay = h('input', { id: 'set-pay', type: 'date', value: profile.payAnchor || '', onchange: e => set({ payAnchor: e.target.value }) });
+  const backup = async () => JSON.stringify({ app: 'life-edit', version: 1, exported: new Date().toISOString(), data: await store.exportAll() }, null, 2);
+  const file = h('input', { type: 'file', accept: '.json,application/json', onchange: async e => {
+    try {
+      const data = cleanBackup(JSON.parse(await e.target.files[0].text()));
+      confirmBox('Restore this backup? Matching items are overwritten; nothing else is removed.', 'Restore', () => {
+        data.braindump.forEach(({ id, ...d }) => store.put('braindump', id, d));
+        store.saveProfile(data.profile); toast('Backup restored.');
+      });
+    } catch (err) { toast('Could not restore: ' + err.message); }
+    e.target.value = '';
+  } });
+  main.append(h('h1', {}, 'Settings'), h('div', { class: 'grid' },
+    card('About you', field('Name', name), field('A recent or upcoming payday (repeats every 2 weeks)', pay)),
+    card('Look and feel',
+      field('Light or dark', select(profile.mode || 'system', [['system', 'Match my device'], ['light', 'Light'], ['dark', 'Dark']], v => set({ mode: v }))),
+      field('Accent', select(profile.accent || 'rose', [['rose', 'Dusty rose'], ['lavender', 'Soft lavender'], ['sage', 'Muted sage'], ['taupe', 'Warm taupe'], ['custom', 'My own color']], v => set({ accent: v }))),
+      field('My own color', h('input', { type: 'color', value: profile.customAccent || ACCENTS.rose, onchange: e => set({ customAccent: e.target.value, accent: 'custom' }) })),
+      field('Season', select(profile.season || 'none', [['none', 'Classic'], ['auto', 'Change with the seasons'], ['spring', 'Spring'], ['summer', 'Summer'], ['autumn', 'Autumn'], ['winter', 'Winter']], v => set({ season: v })))),
+    card('Show sections', SECTIONS.filter(s => !['home', 'settings'].includes(s[0])).map(([id, label]) =>
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !(profile.hidden || []).includes(id), onchange: e => {
+        const hidden = new Set(profile.hidden || []);
+        e.target.checked ? hidden.delete(id) : hidden.add(id); set({ hidden: [...hidden] });
+      } }), label))),
+    card('Backup and data',
+      !window.PREVIEW_BUNDLE && h('button', { onclick: async () => {
+        const a = h('a', { href: URL.createObjectURL(new Blob([await backup()], { type: 'application/json' })), download: `life-edit-backup-${toKey()}.json` });
+        document.body.append(a); a.click(); a.remove();
+      } }, 'Download backup'),
+      h('button', { class: 'ghost', onclick: async () => {
+        try { await navigator.clipboard.writeText(await backup()); toast('Backup copied.'); } catch { toast('Copying is blocked here. Use Download.'); }
+      } }, 'Copy backup'),
+      field('Restore from a backup file', file),
+      h('button', { class: 'danger', onclick: () => confirmBox('Erase all your planner data everywhere? This cannot be undone. Download a backup first.', 'Erase everything',
+        async () => { try { await store.wipe(); } catch (e) { toast('Could not erase: ' + e.message); } }) }, 'Erase my data')),
+    card('Account', store.mode === 'cloud'
+      ? [h('p', {}, 'Signed in as ' + user.email), h('button', { class: 'ghost', onclick: () => store.signOut() }, 'Sign out')]
+      : h('p', {}, 'Preview mode. Follow SETUP.md to turn on sign-in and syncing.'))));
+}
+
+/* ---------- status, start ---------- */
+let status = ['connecting', ''];
+function paintStatus() {
+  const el = document.getElementById('status'); if (!el) return;
+  const [s, message] = status;
+  el.className = s;
+  el.textContent = message || { synced: '✓ Saved and synced', saving: 'Saving…', offline: 'Offline: changes will sync later',
+    device: '✓ Saved on this device', connecting: 'Connecting…', error: 'Something went wrong saving.' }[s];
+}
+
+let drawn = '';
+function refresh(force) {
+  if (!profile?.onboarded) return onboarding();
+  applyTheme();
+  // Redraw only when something visible changed, and never under someone's typing.
+  const sig = JSON.stringify([route(), profile, toKey()]);
+  const typing = document.activeElement?.matches('input:not([type=checkbox]):not([type=color]):not([type=file]):not([type=date])');
+  if (!force && (sig === drawn || (typing && document.activeElement.value))) return;
+  const focusId = document.activeElement?.id;
+  drawn = sig; shell();
+  if (focusId) document.getElementById(focusId)?.focus();
+}
+
+async function start() {
+  applyTheme();
+  try {
+    store = firebaseConfig ? await (await import('./cloud.js')).createCloudStore(firebaseConfig) : createLocalStore();
+  } catch (e) {
+    root.replaceChildren(h('main', { class: 'gate' }, card('Couldn’t connect', h('p', {}, 'Check your internet and the values in config.js, then try again.'),
+      h('p', { class: 'fine' }, String(e.message)), h('button', { onclick: () => location.reload() }, 'Try again'))));
+    return;
+  }
+  store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
+  store.onAuth(u => {
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; drawn = '';
+    if (!u) { applyTheme(); return authScreen(); }
+    root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
+    unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
+    for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => { braindump = items; paintDump(); }));
+  });
+  addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });
+  const newDay = () => { if (user && profile?.onboarded && toKey() !== lastDay) { lastDay = toKey(); refresh(true); } };
+  document.addEventListener('visibilitychange', newDay); setInterval(newDay, 60000);
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+  addEventListener('offline', () => { status = [store.mode === 'cloud' ? 'offline' : 'device', '']; paintStatus(); });
+  if ('serviceWorker' in navigator && location.protocol === 'https:' && !window.PREVIEW_BUNDLE)
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+start();

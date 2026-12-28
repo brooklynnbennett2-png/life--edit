@@ -1,5 +1,5 @@
 // Preview storage: this device only. Same interface as cloud.js.
-export const COLLECTIONS = ['braindump']; // later phases add their collections here
+export const COLLECTIONS = ['braindump', 'bills']; // later phases add their collections here
 const KEY = 'life-edit-preview-v1';
 
 export function createLocalStore() {

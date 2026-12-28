@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, nextPayday, formatKey, greeting, season } from './dates.js';
+import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -152,6 +152,7 @@ function shell() {
   paintStatus();
   if (r === 'home') homePage(main);
   else if (r === 'settings') settingsPage(main);
+  else if (r === 'money') moneyPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
     h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
   else {
@@ -181,13 +182,14 @@ function homePage(main) {
         ? [h('p', { class: 'count' }, pay.days === 0 ? 'Today!' : `${pay.days} day${pay.days === 1 ? '' : 's'}`),
           h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
         : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
+      card('Bills in the next 2 weeks', h('ul', { id: 'homebills' }), h('a', { class: 'btn', href: '#go-money' }, 'All bills')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
         h('form', { class: 'row', onsubmit: e => {
           e.preventDefault(); const text = input.value.trim(); if (!text) return;
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump();
+  paintDump(); paintBills();
 }
 
 function paintDump() {
@@ -223,17 +225,113 @@ function dumpRow(item) {
   return li;
 }
 
+/* ---------- bills ---------- */
+const toCents = v => Math.round(Number(v) * 100);
+const short = key => formatKey(key, { weekday: 'short', month: 'short', day: 'numeric' });
+
+function moneyPage(main) {
+  main.append(h('h1', {}, 'Money'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'Coming up'),
+      h('button', { onclick: () => billForm() }, '+ Add a bill'), h('div', { id: 'billgroups' })),
+    card('All my bills', h('p', { id: 'billtotal', class: 'soft' }), h('ul', { id: 'allbills' })),
+    card('Still to come', h('p', {}, 'Paycheck budget, safe-to-spend, savings, debts, your car loan and lessons arrive in Phase 3.'))));
+  paintBills();
+}
+
+function billForm(bill) {
+  const name = h('input', { value: bill?.name || '', required: true, maxlength: 60 });
+  const amount = h('input', { type: 'number', step: '0.01', min: '0.01', max: '1000000', inputmode: 'decimal', required: true, value: bill ? (bill.cents / 100).toFixed(2) : '' });
+  const due = h('input', { type: 'date', required: true, value: bill ? dueDate(bill.start, bill.day) : '' });
+  const d = h('dialog', {}, h('h2', {}, bill ? 'Edit bill' : 'New bill'), h('form', { onsubmit: e => {
+    e.preventDefault();
+    const day = Number(due.value.slice(8));
+    const data = { name: name.value.trim(), cents: toCents(amount.value), day, start: due.value.slice(0, 7), paid: bill?.paid || {} };
+    if (!data.name || !data.cents) return;
+    // Keep a day like the 31st if the date shown was only shortened to fit the month.
+    if (bill && due.value === dueDate(bill.start, bill.day)) data.day = bill.day;
+    bill ? store.put('bills', bill.id, data) : store.add('bills', data);
+    d.remove();
+  } }, field('Name', name), field('Amount each month ($)', amount), field(bill ? 'First month tracked, on its due date' : 'Next due date (repeats monthly)', due),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: () => d.remove() }, 'Cancel'), h('button', { type: 'submit' }, 'Save'))));
+  document.body.append(d); d.showModal();
+}
+
+function setPaid(bill, month, cents) {
+  const paid = { ...bill.paid, [month]: cents };
+  if (!cents) delete paid[month];
+  store.update('bills', bill.id, { paid });
+}
+function partForm(row) {
+  const amount = h('input', { type: 'number', step: '0.01', min: '0.01', max: (row.left / 100).toFixed(2), inputmode: 'decimal', required: true });
+  const d = h('dialog', {}, h('h2', {}, 'Paid part of ' + row.bill.name), h('form', { onsubmit: e => {
+    e.preventDefault(); setPaid(row.bill, row.month, row.paid + toCents(amount.value)); d.remove();
+  } }, field(`Amount paid now (${money(row.left)} left)`, amount),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: () => d.remove() }, 'Cancel'), h('button', { type: 'submit' }, 'Save'))));
+  document.body.append(d); d.showModal();
+}
+
+function billRow(row, actions) {
+  const { bill, month, date, paid, left } = row, today = toKey();
+  const note = !left ? 'Paid · was due' : date < today ? 'Past due' : date === today ? 'Due today' : 'Due';
+  return h('li', { class: 'bill' + (left ? '' : ' done') },
+    h('span', { class: 'text' }, h('strong', {}, bill.name), h('br'),
+      h('span', { class: 'fine' }, `${note} ${short(date)}` + (paid && left ? ` · ${money(paid)} paid` : ''))),
+    h('span', {}, money(left || bill.cents)),
+    actions && h('span', { class: 'row' }, left
+      ? [h('button', { onclick: () => { setPaid(bill, month, bill.cents); toast(`${bill.name} marked paid.`, 'Undo', () => setPaid({ ...bill }, month, paid)); } }, 'Paid'),
+        h('button', { class: 'ghost', onclick: () => partForm(row) }, 'Part')]
+      : h('button', { class: 'ghost', onclick: () => setPaid(bill, month, 0) }, 'Undo')));
+}
+
+function paintBills() {
+  const today = toKey(), empty = text => h('li', { class: 'empty' }, text);
+  const home = document.getElementById('homebills');
+  if (home) {
+    const soon = billRows(bills, today, addDays(today, 14)).filter(r => r.left);
+    home.replaceChildren(...(soon.length ? soon.map(r => billRow(r))
+      : [empty(bills.length ? 'Nothing due in the next 2 weeks.' : 'Add your bills on the Money page.')]));
+  }
+  const groups = document.getElementById('billgroups');
+  if (!groups) return;
+  const rows = billRows(bills, today, addDays(today, 45));
+  const byPay = new Map();
+  for (const r of rows) {
+    // Group by the payday on or before the due date; anything past due goes first.
+    const next = profile.payAnchor && nextPayday(profile.payAnchor, addDays(r.date, -13));
+    const key = r.date < today && r.left ? 'Past due' : next ? 'Paycheck of ' + short(next.date) : 'Next 45 days';
+    if (!byPay.has(key)) byPay.set(key, []);
+    byPay.get(key).push(r);
+  }
+  groups.replaceChildren(...(rows.length ? [...byPay].map(([title, list]) => h('div', {},
+    h('h3', {}, `${title} · ${money(list.reduce((t, r) => t + r.left, 0))} to pay`), h('ul', {}, list.map(r => billRow(r, true)))))
+    : [h('p', { class: 'empty' }, bills.length ? 'Nothing due soon.' : 'No bills yet. Add one, or restore your bills file in Settings.')]));
+  document.getElementById('billtotal').textContent = bills.length ? money(bills.reduce((t, b) => t + b.cents, 0)) + ' every month' : '';
+  const all = [...bills].sort((a, b) => a.day - b.day);
+  document.getElementById('allbills').replaceChildren(...(all.length ? all.map(b => {
+    const { id, ...data } = b;
+    return h('li', {}, h('span', { class: 'text' }, `${b.name} · ${money(b.cents)} · day ${b.day}`),
+      h('button', { class: 'ghost', 'aria-label': 'Edit ' + b.name, onclick: () => billForm(b) }, '✎'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + b.name, onclick: () => confirmBox(`Delete ${b.name} and its payment history?`, 'Delete', () => {
+        store.remove('bills', id); toast('Bill deleted.', 'Undo', () => store.put('bills', id, data));
+      }) }, '✕'));
+  }) : [empty('Nothing here yet.')]));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
   const items = (json.data.braindump || []).filter(i => /^[\w-]{1,100}$/.test(i.id) && typeof i.text === 'string')
     .map(i => ({ id: i.id, text: i.text.slice(0, 500), done: !!i.done, created: Number(i.created) || Date.now() }));
+  const bills = (json.data.bills || []).filter(b => /^[\w-]{1,100}$/.test(b.id) && typeof b.name === 'string'
+      && Number.isInteger(b.cents) && b.cents > 0 && Number.isInteger(b.day) && b.day >= 1 && b.day <= 31 && /^20\d\d-(0[1-9]|1[0-2])$/.test(b.start))
+    .map(b => ({ id: b.id, name: b.name.slice(0, 60), cents: b.cents, day: b.day, start: b.start,
+      paid: Object.fromEntries(Object.entries(b.paid || {}).filter(([m, c]) => /^\d{4}-\d\d$/.test(m) && Number.isInteger(c))) }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items };
+  return { profile, braindump: items, bills };
 }
 
 function settingsPage(main) {
@@ -246,7 +344,9 @@ function settingsPage(main) {
       const data = cleanBackup(JSON.parse(await e.target.files[0].text()));
       confirmBox('Restore this backup? Matching items are overwritten; nothing else is removed.', 'Restore', () => {
         data.braindump.forEach(({ id, ...d }) => store.put('braindump', id, d));
-        store.saveProfile(data.profile); toast('Backup restored.');
+        data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
+        if (Object.keys(data.profile).length) store.saveProfile(data.profile);
+        toast('Backup restored.');
       });
     } catch (err) { toast('Could not restore: ' + err.message); }
     e.target.value = '';
@@ -313,11 +413,13 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
-    for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => { braindump = items; paintDump(); }));
+    for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
+      if (c === 'bills') { bills = items; paintBills(); } else { braindump = items; paintDump(); }
+    }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });
   const newDay = () => { if (user && profile?.onboarded && toKey() !== lastDay) { lastDay = toKey(); refresh(true); } };

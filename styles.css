@@ -50,3 +50,5 @@ dialog{border:1px solid var(--line);border-radius:22px;background:var(--card);co
 main#main{padding:0 16px calc(96px + env(safe-area-inset-bottom))}#status{margin-inline:16px}
 .bottom{display:flex;position:fixed;bottom:0;left:0;right:0;background:var(--card);border-top:1px solid var(--line);padding:.3rem .3rem calc(.3rem + env(safe-area-inset-bottom));z-index:4}
 .bottom a{flex:1;flex-direction:column;gap:0;font-size:.75rem;padding:.25rem}}
+h3{font-family:var(--serif);margin:1.2rem 0 0;font-size:1.15rem}
+li.bill{flex-wrap:wrap}li.bill .row button{padding:0 .9rem}dialog .field{min-width:240px}

@@ -17,3 +17,24 @@ export const formatKey = (key, opts = { weekday: 'long', month: 'long', day: 'nu
   new Date(key + 'T12:00:00').toLocaleDateString(undefined, opts);
 export const greeting = hour => hour < 5 ? 'Still up' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 export const season = month => month < 2 || month === 11 ? 'winter' : month < 5 ? 'spring' : month < 8 ? 'summer' : 'autumn';
+
+// Monthly bills. A month is 'YYYY-MM'. Short months use their last day.
+export const addMonths = (month, n) => {
+  const [y, m] = month.split('-').map(Number), t = y * 12 + m - 1 + n;
+  return `${Math.floor(t / 12)}-${pad(t % 12 + 1)}`;
+};
+export function dueDate(month, day) {
+  const [y, m] = month.split('-').map(Number);
+  return `${month}-${pad(Math.min(day, new Date(Date.UTC(y, m, 0)).getUTCDate()))}`;
+}
+// Every unpaid or partly paid due date from the bill's first month up to `until`, plus paid ones due today or later.
+export function billRows(bills, today, until) {
+  const rows = [];
+  for (const b of bills)
+    for (let month = b.start; dueDate(month, b.day) <= until; month = addMonths(month, 1)) {
+      const date = dueDate(month, b.day), paid = b.paid?.[month] || 0, left = Math.max(0, b.cents - paid);
+      if (left || date >= today) rows.push({ bill: b, month, date, paid, left });
+    }
+  return rows.sort((a, b) => a.date.localeCompare(b.date) || a.bill.name.localeCompare(b.bill.name));
+}
+export const money = cents => '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

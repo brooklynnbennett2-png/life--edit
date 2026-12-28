@@ -38,3 +38,23 @@ export function billRows(bills, today, until) {
   return rows.sort((a, b) => a.date.localeCompare(b.date) || a.bill.name.localeCompare(b.bill.name));
 }
 export const money = cents => '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Repeating tasks. Returns the date of the turn that is current on `today`, or null if none yet.
+export function occurrence(t, today) {
+  let date = today;
+  if (t.every === 'once') date = t.start;
+  else if (t.every === 'week') date = addDays(today, -((new Date(today + 'T12:00:00Z').getUTCDay() - t.day + 7) % 7));
+  else if (t.every === 'month') {
+    date = dueDate(today.slice(0, 7), t.day);
+    if (date > today) date = dueDate(addMonths(today.slice(0, 7), -1), t.day);
+  }
+  return date >= t.start && date <= today ? date : null;
+}
+// What belongs on today's list. A missed daily task simply starts fresh; weekly and monthly ones wait.
+export function todayTasks(tasks, today) {
+  return tasks.flatMap(task => {
+    const date = occurrence(task, today), log = date && task.log?.[date];
+    if (!date || (log && log.slice(1) !== today)) return [];
+    return [{ task, date, state: log ? (log[0] === 's' ? 'skip' : 'done') : '' }];
+  });
+}

@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money } from './dates.js';
+import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -153,6 +153,7 @@ function shell() {
   if (r === 'home') homePage(main);
   else if (r === 'settings') settingsPage(main);
   else if (r === 'money') moneyPage(main);
+  else if (r === 'tasks') tasksPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
     h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
   else {
@@ -177,7 +178,8 @@ function homePage(main) {
         h('button', { class: 'chip', 'aria-pressed': String(energy === v), onclick: () => store.saveProfile({ energy: { date: today, level: v } }) }, l))),
         h('p', { class: 'soft' }, energy === 'low' ? 'Small counts. Water, something to eat, and one tiny thing is enough.'
           : energy ? 'Saved for today.' : 'No wrong answer.'),
-        h('p', { class: 'fine' }, 'This will filter your tasks once they arrive in Phase 2.')),
+        h('p', { class: 'fine' }, 'Low shows only your essentials.')),
+      h('section', { class: 'card wide' }, h('h2', {}, 'Today'), h('div', { class: 'todaylist' })),
       card('Payday', pay
         ? [h('p', { class: 'count' }, pay.days === 0 ? 'Today!' : `${pay.days} day${pay.days === 1 ? '' : 's'}`),
           h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
@@ -189,7 +191,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills();
+  paintDump(); paintBills(); paintTasks();
 }
 
 function paintDump() {
@@ -317,6 +319,83 @@ function paintBills() {
   }) : [empty('Nothing here yet.')]));
 }
 
+/* ---------- tasks ---------- */
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const TIMES = [['morning', 'Morning'], ['any', 'Anytime'], ['night', 'Night']];
+const howOften = t => t.every === 'day' ? 'Every day' : t.every === 'week' ? 'Every ' + DAYS[t.day] : t.every === 'month' ? 'Monthly, day ' + t.day : 'Once, ' + short(t.start);
+
+function tasksPage(main) {
+  main.append(h('h1', {}, 'Tasks'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'Today'), h('button', { onclick: () => taskForm() }, '+ Add a task'), h('div', { class: 'todaylist' })),
+    card('All my tasks', h('ul', { id: 'alltasks' })),
+    card('Still to come', h('p', {}, 'Calendar, reminders, subtasks and the focus timer are planned for Phase 2.'))));
+  paintTasks();
+}
+
+function taskForm(task) {
+  const title = h('input', { value: task?.title || '', required: true, maxlength: 80 });
+  const every = select(task?.every || 'day', [['day', 'Every day'], ['week', 'Every week'], ['month', 'Every month'], ['once', 'Just once']], () => show());
+  const weekday = select(String(task?.every === 'week' ? task.day : new Date().getDay()), DAYS.map((d, i) => [String(i), d]));
+  const date = h('input', { type: 'date', value: task?.start || toKey() });
+  const time = select(task?.time || 'any', TIMES);
+  const essential = h('input', { type: 'checkbox', checked: task?.essential });
+  const dayField = field('Which day', weekday), dateField = field('Date', date);
+  const show = () => {
+    dayField.hidden = every.value !== 'week'; dateField.hidden = !['month', 'once'].includes(every.value);
+    dateField.firstChild.textContent = every.value === 'once' ? 'Date' : 'First date';
+  };
+  const d = h('dialog', {}, h('h2', {}, task ? 'Edit task' : 'New task'), h('form', { onsubmit: e => {
+    e.preventDefault();
+    const kind = every.value, name = title.value.trim();
+    if (!name || (['month', 'once'].includes(kind) && !date.value)) return;
+    const data = { title: name, every: kind, time: time.value, essential: essential.checked, log: task?.log || {},
+      day: kind === 'week' ? Number(weekday.value) : kind === 'month' ? Number(date.value.slice(8)) : 0,
+      start: ['month', 'once'].includes(kind) ? date.value : task?.start || toKey() };
+    if (kind === 'month' && task?.every === 'month' && date.value === task.start) data.day = task.day;
+    task ? store.put('tasks', task.id, data) : store.add('tasks', data);
+    d.remove();
+  } }, field('Task', title), field('How often', every), dayField, dateField, field('Time of day', time),
+    h('label', { class: 'check' }, essential, 'Essential (shows on low-energy days)'),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: () => d.remove() }, 'Cancel'), h('button', { type: 'submit' }, 'Save'))));
+  show(); document.body.append(d); d.showModal();
+}
+
+function mark(task, date, value) {
+  const log = { ...task.log, [date]: value + toKey() };
+  if (!value) delete log[date];
+  store.update('tasks', task.id, { log });
+}
+
+function paintTasks() {
+  const boxes = document.querySelectorAll('.todaylist');
+  const today = toKey(), low = profile?.energy?.date === today && profile.energy.level === 'low';
+  const all = todayTasks(tasks, today), rows = all.filter(r => !low || r.task.essential);
+  const resting = all.length - rows.length;
+  for (const box of boxes) {
+    const groups = TIMES.map(([key, label]) => {
+      const list = rows.filter(r => r.task.time === key);
+      return list.length && h('div', {}, h('h3', {}, label), h('ul', {}, list.map(({ task, date, state }) =>
+        h('li', { class: state ? 'done' : '' },
+          h('input', { type: 'checkbox', checked: state === 'done', 'aria-label': task.title + ', ' + label,
+            onchange: e => mark(task, date, e.target.checked ? 'd' : '') }),
+          h('span', { class: 'text' }, task.title, state === 'skip' && h('span', { class: 'fine' }, ' · skipped'),
+            !state && date < today && h('span', { class: 'fine' }, ' · from ' + short(date))),
+          h('button', { class: 'link', onclick: () => mark(task, date, state === 'skip' ? '' : 's') }, state === 'skip' ? 'Undo' : 'Skip')))));
+    }).filter(Boolean);
+    box.replaceChildren(...groups,
+      ...(rows.length ? [] : [h('p', { class: 'empty' }, tasks.length ? 'Nothing on the list right now.' : 'Add a task, or restore your routines file in Settings.')]),
+      ...(resting ? [h('p', { class: 'fine' }, `${resting} other ${resting === 1 ? 'task is' : 'tasks are'} resting for low-energy day.`)] : []));
+  }
+  const list = document.getElementById('alltasks');
+  if (!list) return;
+  list.replaceChildren(...(tasks.length ? [...tasks].sort((a, b) => a.title.localeCompare(b.title)).map(t => {
+    const { id, ...data } = t;
+    return h('li', {}, h('span', { class: 'text' }, t.title, h('br'), h('span', { class: 'fine' }, howOften(t) + ' · ' + TIMES.find(x => x[0] === t.time)?.[1])),
+      h('button', { class: 'ghost', 'aria-label': 'Edit ' + t.title, onclick: () => taskForm(t) }, '✎'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + t.title, onclick: () => { store.remove('tasks', id); toast('Task deleted.', 'Undo', () => store.put('tasks', id, data)); } }, '✕'));
+  }) : [h('li', { class: 'empty' }, 'Nothing here yet.')]));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -326,12 +405,17 @@ export function cleanBackup(json) {
       && Number.isInteger(b.cents) && b.cents > 0 && Number.isInteger(b.day) && b.day >= 1 && b.day <= 31 && /^20\d\d-(0[1-9]|1[0-2])$/.test(b.start))
     .map(b => ({ id: b.id, name: b.name.slice(0, 60), cents: b.cents, day: b.day, start: b.start,
       paid: Object.fromEntries(Object.entries(b.paid || {}).filter(([m, c]) => /^\d{4}-\d\d$/.test(m) && Number.isInteger(c))) }));
+  const tasks = (json.data.tasks || []).filter(t => /^[\w-]{1,100}$/.test(t.id) && typeof t.title === 'string'
+      && ['day', 'week', 'month', 'once'].includes(t.every) && /^\d{4}-\d\d-\d\d$/.test(t.start))
+    .map(t => ({ id: t.id, title: t.title.slice(0, 80), every: t.every, start: t.start, day: Number(t.day) || 0,
+      time: ['morning', 'any', 'night'].includes(t.time) ? t.time : 'any', essential: !!t.essential,
+      log: Object.fromEntries(Object.entries(t.log || {}).filter(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && /^[ds]\d{4}-\d\d-\d\d$/.test(v))) }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills };
+  return { profile, braindump: items, bills, tasks };
 }
 
 function settingsPage(main) {
@@ -344,6 +428,7 @@ function settingsPage(main) {
       const data = cleanBackup(JSON.parse(await e.target.files[0].text()));
       confirmBox('Restore this backup? Matching items are overwritten; nothing else is removed.', 'Restore', () => {
         data.braindump.forEach(({ id, ...d }) => store.put('braindump', id, d));
+        data.tasks.forEach(({ id, ...t }) => store.put('tasks', id, t));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -413,12 +498,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

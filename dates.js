@@ -82,3 +82,23 @@ export function monthGrid(month) { // whole weeks, Sunday first
   for (let d = start; d <= last || cells.length % 7; d = addDays(d, 1)) cells.push(d);
   return cells;
 }
+
+// Work shifts. An end time at or before the start means the shift runs past midnight.
+export function shiftMinutes(s) {
+  const mins = t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  let total = mins(s.end) - mins(s.start);
+  if (total <= 0) total += 1440;
+  return Math.max(0, total - (s.breakMin || 0));
+}
+export function estimatePay(shifts, jobs, from, to, taxPct = 0) {
+  let minutes = 0, gross = 0;
+  for (const s of shifts) {
+    const job = jobs.find(j => j.id === s.jobId);
+    if (!job || s.date < from || s.date > to) continue;
+    const m = shiftMinutes(s);
+    minutes += m; gross += m * job.rate / 60;
+  }
+  gross = Math.round(gross);
+  const tax = Math.round(gross * taxPct / 100);
+  return { minutes, gross, tax, net: gross - tax };
+}

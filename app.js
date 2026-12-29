@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday } from './dates.js';
+import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -154,6 +154,7 @@ function shell() {
   else if (r === 'settings') settingsPage(main);
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
+  else if (r === 'work') workPage(main);
   else if (r === 'calendar') calendarPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
     h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
@@ -416,6 +417,9 @@ function agenda(date, editable) {
     h('span', { class: 'text' }, e.title, h('br'), h('span', { class: 'fine' },
       (e.start ? clock(e.start) + (e.end ? ' – ' + clock(e.end) : '') : 'All day') + ' · ' + (CATS[e.cat]?.[0] || 'Other')), e.notes && h('span', { class: 'fine notes' }, e.notes)),
     editable && h('button', { class: 'ghost', 'aria-label': 'Edit ' + e.title, onclick: () => eventForm(e, date) }, '✎')));
+  for (const s of shiftsOn(date)) rows.push(h('li', {}, dot(CATS.work[1]),
+    h('span', { class: 'text' }, 'Shift · ' + jobName(s.jobId), h('br'), h('span', { class: 'fine' }, `${clock(s.start)} – ${clock(s.end)}`)),
+    editable && h('button', { class: 'ghost', 'aria-label': `Edit shift, ${jobName(s.jobId)}`, onclick: () => shiftForm(s) }, '✎')));
   for (const b of billsOn(bills, date)) {
     const paid = (b.paid?.[date.slice(0, 7)] || 0) >= b.cents;
     rows.push(h('li', { class: paid ? 'done' : '' }, h('span', { 'aria-hidden': 'true' }, '💌'),
@@ -448,7 +452,7 @@ function paintCalendar() {
     return h('div', {}, h('h3', {}, short(d) + (d === today ? ' · today' : '')), h('ul', {}, agenda(d, true)));
   }));
   const cells = monthGrid(month).map(d => {
-    const colors = eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1]);
+    const colors = [...shiftsOn(d).map(() => CATS.work[1]), ...eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1])];
     const due = billsOn(bills, d).length, pay = isPayday(d);
     return h('button', { class: 'day' + (d.slice(0, 7) === month ? '' : ' out') + (d === today ? ' today' : ''), 'data-date': d, 'aria-pressed': String(d === calDay),
       'aria-label': `${formatKey(d)}: ${colors.length} events, ${due} bills${pay ? ', payday' : ''}`, onclick: () => { calDay = d; paintCalendar(); } },
@@ -499,6 +503,94 @@ function eventForm(ev, onDate) {
   showDays(); document.body.append(d); d.showModal();
 }
 
+/* ---------- work ---------- */
+const jobName = id => jobs.find(j => j.id === id)?.name || 'Job';
+const shiftsOn = date => shifts.filter(s => s.date === date).sort((a, b) => a.start.localeCompare(b.start));
+const hours = minutes => `${Math.round(minutes / 6) / 10} hrs`;
+
+function workPage(main) {
+  if (!period) {
+    const next = nextPayday(profile.payAnchor, addDays(toKey(), 1));
+    const from = next ? addDays(next.date, -14) : addDays(toKey(), -weekday(toKey()));
+    period = { from, to: addDays(from, 13) };
+  }
+  const pick = key => h('input', { type: 'date', value: period[key], onchange: e => { if (e.target.value) { period[key] = e.target.value; paintWork(); } } });
+  main.append(h('h1', {}, 'Work'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'My jobs'), h('button', { onclick: () => jobForm() }, '+ Add a job'), h('div', { id: 'jobs' })),
+    card('Shift log', h('button', { onclick: () => jobs.length ? shiftForm() : toast('Add a job first.') }, '+ Add a shift'), h('ul', { id: 'shiftlog' })),
+    card('Paycheck estimate', field('Pay period from', pick('from')), field('to', pick('to')),
+      field('Tax percentage to take out', h('input', { type: 'number', min: '0', max: '60', step: '0.5', inputmode: 'decimal', value: profile.taxPct ?? '', placeholder: '0',
+        onchange: e => store.saveProfile({ taxPct: Math.min(60, Math.max(0, Number(e.target.value) || 0)) }) })),
+      h('div', { id: 'estimate' }))));
+  paintWork();
+}
+
+function dialogForm(heading, save, ...fields) {
+  const d = h('dialog', {}, h('h2', {}, heading), h('form', { onsubmit: e => { e.preventDefault(); if (save() !== false) d.remove(); } }, ...fields,
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: () => d.remove() }, 'Cancel'), h('button', { type: 'submit' }, 'Save'))));
+  document.body.append(d); d.showModal();
+  return d;
+}
+
+function jobForm(job) {
+  const text = (value, max, extra = {}) => h('input', { value: value || '', maxlength: max, ...extra });
+  const name = text(job?.name, 60, { required: true }), role = text(job?.role, 60);
+  const rate = h('input', { type: 'number', step: '0.01', min: '0', max: '1000', inputmode: 'decimal', value: job ? (job.rate / 100).toFixed(2) : '' });
+  const manager = text(job?.manager, 60), phone = text(job?.phone, 30, { type: 'tel' });
+  const availability = h('textarea', { rows: 3, maxlength: 500, placeholder: 'Mon after 3, weekends open…' }, job?.availability || '');
+  const notes = h('textarea', { rows: 3, maxlength: 1000 }, job?.notes || '');
+  dialogForm(job ? 'Edit job' : 'New job', () => {
+    const data = { name: name.value.trim(), role: role.value.trim(), rate: toCents(rate.value), manager: manager.value.trim(), phone: phone.value.trim(), availability: availability.value.trim(), notes: notes.value.trim() };
+    if (!data.name) return false;
+    job ? store.put('jobs', job.id, data) : store.add('jobs', data);
+  }, field('Job name', name), field('My role', role), field('Pay per hour ($)', rate), field('My availability', availability),
+    field('Manager’s name', manager), field('Work phone', phone), field('Notes', notes));
+}
+
+function shiftForm(shift) {
+  const job = select(shift?.jobId || jobs.at(-1)?.id, jobs.map(j => [j.id, j.name]));
+  const date = h('input', { type: 'date', required: true, value: shift?.date || toKey() });
+  const start = h('input', { type: 'time', required: true, value: shift?.start || '' }), end = h('input', { type: 'time', required: true, value: shift?.end || '' });
+  const rest = h('input', { type: 'number', min: '0', max: '600', step: '5', inputmode: 'numeric', value: shift?.breakMin || '' });
+  dialogForm(shift ? 'Edit shift' : 'New shift', () => {
+    const data = { jobId: job.value, date: date.value, start: start.value, end: end.value, breakMin: Number(rest.value) || 0 };
+    if (!data.jobId || !data.date || !data.start || !data.end) return false;
+    shift ? store.put('shifts', shift.id, data) : store.add('shifts', data);
+  }, field('Job', job), field('Date', date), field('Start', start), field('End', end), field('Unpaid break (minutes)', rest));
+}
+
+function removeShift(shift) {
+  const { id, ...data } = shift;
+  store.remove('shifts', id); toast('Shift deleted.', 'Undo', () => store.put('shifts', id, data));
+}
+
+function paintWork() {
+  const box = document.getElementById('jobs');
+  if (!box) return;
+  const line = (label, value) => value && h('p', { class: 'notes' }, h('strong', {}, label + ': '), value);
+  box.replaceChildren(...(jobs.length ? jobs.map(j => h('div', { class: 'job' },
+    h('h3', {}, j.name), h('p', { class: 'soft' }, [j.role, j.rate ? money(j.rate) + ' an hour' : 'Add your pay rate'].filter(Boolean).join(' · ')),
+    line('Availability', j.availability), line('Manager', j.manager), line('Phone', j.phone), line('Notes', j.notes),
+    h('div', { class: 'row' }, h('button', { class: 'ghost', 'aria-label': 'Edit ' + j.name, onclick: () => jobForm(j) }, 'Edit'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + j.name, onclick: () => {
+        const mine = shifts.filter(s => s.jobId === j.id);
+        confirmBox(`Delete ${j.name} and its ${mine.length} logged shift(s)?`, 'Delete', () => { mine.forEach(s => store.remove('shifts', s.id)); store.remove('jobs', j.id); });
+      } }, 'Delete')))) : [h('p', { class: 'empty' }, 'No jobs yet. Add one to start logging shifts.')]));
+  const log = [...shifts].sort((a, b) => b.date.localeCompare(a.date) || b.start.localeCompare(a.start));
+  document.getElementById('shiftlog').replaceChildren(...(log.length ? log.slice(0, 40).map(s => h('li', {},
+    h('span', { class: 'text' }, `${short(s.date)} · ${jobName(s.jobId)}`, h('br'), h('span', { class: 'fine' }, `${clock(s.start)} – ${clock(s.end)} · ${hours(shiftMinutes(s))}`)),
+    h('button', { class: 'ghost', 'aria-label': 'Edit shift ' + short(s.date), onclick: () => shiftForm(s) }, '✎'),
+    h('button', { class: 'ghost', 'aria-label': 'Delete shift ' + short(s.date), onclick: () => removeShift(s) }, '✕'))) : [h('li', { class: 'empty' }, 'No shifts logged yet.')]));
+  const est = estimatePay(shifts, jobs, period.from, period.to, profile.taxPct || 0);
+  const actual = profile.actualPay?.[period.from];
+  document.getElementById('estimate').replaceChildren(
+    h('p', { class: 'count' }, money(est.net)), h('p', {}, h('strong', {}, 'Estimated take-home')),
+    h('p', { class: 'soft' }, `${hours(est.minutes)} · ${money(est.gross)} before tax − ${money(est.tax)} tax`),
+    h('p', { class: 'fine' }, 'An estimate only. It leaves out overtime, benefits and other deductions, and your employer’s pay period may differ.'),
+    field('What I actually got paid ($)', h('input', { type: 'number', step: '0.01', min: '0', inputmode: 'decimal', value: actual != null ? (actual / 100).toFixed(2) : '',
+      onchange: e => store.saveProfile({ actualPay: { ...profile.actualPay, [period.from]: toCents(e.target.value) } }) })));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -519,12 +611,17 @@ export function cleanBackup(json) {
       repeat: ['week', '2week', 'month', 'year'].includes(e.repeat) ? e.repeat : '', notes: String(e.notes || '').slice(0, 1000),
       days: Array.isArray(e.days) ? e.days.filter(n => Number.isInteger(n) && n >= 0 && n <= 6) : [], until: day(e.until) ? e.until : '',
       skip: Object.fromEntries(Object.keys(e.skip || {}).filter(day).map(k => [k, true])) }));
+  const ok = i => /^[\w-]{1,100}$/.test(i.id), str = (v, n) => String(v || '').slice(0, n);
+  const jobs = (json.data.jobs || []).filter(j => ok(j) && typeof j.name === 'string' && Number.isInteger(j.rate))
+    .map(j => ({ id: j.id, name: str(j.name, 60), role: str(j.role, 60), rate: j.rate, manager: str(j.manager, 60), phone: str(j.phone, 30), availability: str(j.availability, 500), notes: str(j.notes, 1000) }));
+  const shifts = (json.data.shifts || []).filter(s => ok(s) && ok({ id: s.jobId }) && day(s.date) && time(s.start) && time(s.end))
+    .map(s => ({ id: s.id, jobId: s.jobId, date: s.date, start: s.start, end: s.end, breakMin: Number(s.breakMin) || 0 }));
   const p = json.data.profile || {}, profile = {};
-  for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed'])
+  for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts };
 }
 
 function settingsPage(main) {
@@ -539,6 +636,8 @@ function settingsPage(main) {
         data.braindump.forEach(({ id, ...d }) => store.put('braindump', id, d));
         data.tasks.forEach(({ id, ...t }) => store.put('tasks', id, t));
         data.events.forEach(({ id, ...e }) => store.put('events', id, e));
+        data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
+        data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -608,12 +707,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

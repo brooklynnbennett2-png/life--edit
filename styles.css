@@ -65,3 +65,9 @@ dialog{max-height:90vh;overflow:auto}
 .notes{display:block;white-space:pre-wrap}
 .job{border-top:1px dashed var(--line);margin-top:.8rem;padding-top:.4rem}.job p{margin:.2rem 0}.job .row{margin-top:.5rem}
 .when{flex:none;width:6.5rem;font-size:.85rem;color:var(--soft)}li.past{opacity:.7}
+.days7{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr))}
+button.slot{width:100%;justify-content:flex-start;gap:.5rem;text-align:left;background:transparent;color:var(--ink);border-color:var(--line);font-weight:400;margin-bottom:.3rem}
+li.fav{flex-wrap:wrap}li.fav .row button{padding:0 .8rem}.picks{max-width:300px;margin-bottom:.8rem}
+.days7{display:grid;gap:.6rem;grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr))}
+button.slot{width:100%;justify-content:flex-start;gap:.5rem;text-align:left;background:transparent;color:var(--ink);border-color:var(--line);font-weight:400;margin-bottom:.3rem}
+li.fav{flex-wrap:wrap}li.fav .row button{padding:0 .8rem}.picks{max-width:300px;margin-bottom:.8rem}

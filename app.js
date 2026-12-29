@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], checkins = [], period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -155,6 +155,7 @@ function shell() {
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
   else if (r === 'work') workPage(main);
+  else if (r === 'meals') mealsPage(main);
   else if (r === 'wellness') wellnessPage(main);
   else if (r === 'calendar') calendarPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
@@ -189,13 +190,14 @@ function homePage(main) {
           h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
         : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
       card('Bills in the next 2 weeks', h('ul', { id: 'homebills' }), h('a', { class: 'btn', href: '#go-money' }, 'All bills')),
+      card('Today’s meals', h('ul', { id: 'homemeals' }), h('a', { class: 'btn', href: '#go-meals' }, 'Plan meals')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
         h('form', { class: 'row', onsubmit: e => {
           e.preventDefault(); const text = input.value.trim(); if (!text) return;
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals();
 }
 
 function paintDump() {
@@ -655,6 +657,121 @@ function paintWellness() {
   }) : [h('li', { class: 'empty' }, 'No appointments yet.')]));
 }
 
+/* ---------- meals ---------- */
+const SLOTS = [['breakfast', 'Breakfast'], ['lunch', 'Lunch'], ['dinner', 'Dinner'], ['snack', 'Snack']];
+const IDEAS = [['Peanut butter toast', 'bread, peanut butter'], ['Yogurt and banana', 'yogurt, bananas'], ['Oatmeal', 'oats'],
+  ['Scrambled eggs', 'eggs'], ['Bean and cheese quesadilla', 'tortillas, refried beans, shredded cheese'], ['Ramen with egg and frozen veggies', 'ramen, eggs, frozen vegetables'],
+  ['Pasta with jar sauce', 'pasta, pasta sauce'], ['Rice, beans and salsa', 'rice, canned beans, salsa']];
+const lowDay = () => profile.energy?.date === toKey() && profile.energy.level === 'low';
+const mealsFor = date => meals.find(m => m.id === date) || {};
+const easyFirst = () => favorites.filter(f => !lowDay() || f.easy).sort((a, b) => a.name.localeCompare(b.name));
+
+function setMeal(date, slot, text) {
+  const { id, ...old } = mealsFor(date);
+  store.put('meals', date, { ...old, [slot]: text });
+}
+
+function addGroceries(names) {
+  const have = new Set(groceries.filter(g => !g.done).map(g => g.name.toLowerCase()));
+  let added = 0;
+  for (const raw of names) {
+    const name = raw.trim().slice(0, 80);
+    if (!name || have.has(name.toLowerCase())) continue;
+    have.add(name.toLowerCase()); added++;
+    store.add('groceries', { name, done: false, created: Date.now() + added });
+  }
+  return added;
+}
+const ingredients = fav => (fav?.ingredients || '').split(',');
+
+function slotForm(date, slot, preset) {
+  const day = h('input', { type: 'date', required: true, value: date });
+  const which = select(slot, SLOTS);
+  const text = h('input', { value: preset ?? mealsFor(date)[slot] ?? '', maxlength: 80, placeholder: 'What are you having?' });
+  const picks = easyFirst();
+  dialogForm('Plan a meal', () => {
+    if (!day.value) return false;
+    setMeal(day.value, which.value, text.value.trim());
+  }, field('Day', day), field('Meal', which), field('Food (leave empty to clear)', text),
+    picks.length > 0 && h('div', { class: 'row picks' }, picks.map(f => h('button', { type: 'button', class: 'chip', onclick: () => { text.value = f.name; } }, f.name))));
+}
+
+function favForm(fav) {
+  const name = h('input', { value: fav?.name || '', required: true, maxlength: 80 });
+  const list = h('textarea', { rows: 2, maxlength: 500, placeholder: 'eggs, bread, cheese' }, fav?.ingredients || '');
+  const easy = h('input', { type: 'checkbox', checked: fav ? fav.easy : true });
+  dialogForm(fav ? 'Edit favorite' : 'New favorite', () => {
+    const data = { name: name.value.trim(), ingredients: list.value.trim(), easy: easy.checked };
+    if (!data.name) return false;
+    fav ? store.put('favorites', fav.id, data) : store.add('favorites', data);
+  }, field('Meal name', name), field('Ingredients, separated by commas', list), h('label', { class: 'check' }, easy, 'Easy (shows on low-energy days)'));
+}
+
+function mealsPage(main) {
+  mealWeek ||= addDays(toKey(), -weekday(toKey()));
+  const item = h('input', { id: 'groceryadd', placeholder: 'Add an item', 'aria-label': 'Add a grocery item', maxlength: 80, autocomplete: 'off' });
+  main.append(h('h1', {}, 'Meals'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'My week'), h('div', { id: 'week' })),
+    card('Grocery list', h('form', { class: 'row', onsubmit: e => {
+      e.preventDefault(); if (item.value.trim() && !addGroceries([item.value])) toast('That is already on your list.'); item.value = '';
+    } }, item, h('button', { type: 'submit' }, 'Add')), h('ul', { id: 'grocerylist' }),
+      h('button', { class: 'ghost', id: 'cleardone', onclick: () => {
+        const done = groceries.filter(g => g.done);
+        done.forEach(g => store.remove('groceries', g.id));
+        toast(`Cleared ${done.length}.`, 'Undo', () => done.forEach(({ id, ...d }) => store.put('groceries', id, d)));
+      } }, 'Clear checked')),
+    card('Favorites', h('button', { onclick: () => favForm() }, '+ Add a favorite'), h('p', { class: 'fine', id: 'lownote' }), h('ul', { id: 'favs' }),
+      h('h3', {}, 'Cheap, easy ideas'), h('div', { class: 'row', id: 'ideas' }))));
+  paintMeals();
+}
+
+function paintMeals() {
+  const home = document.getElementById('homemeals');
+  if (home) {
+    const today = mealsFor(toKey()), rows = SLOTS.filter(([k]) => today[k]);
+    home.replaceChildren(...(rows.length ? rows.map(([k, label]) => h('li', {}, h('span', { class: 'when' }, label), h('span', { class: 'text' }, today[k])))
+      : [h('li', { class: 'empty' }, lowDay() ? 'Nothing planned. Anything you can manage counts.' : 'Nothing planned yet.')]));
+  }
+  const week = document.getElementById('week');
+  if (!week) return;
+  const today = toKey();
+  const move = n => { mealWeek = addDays(mealWeek, 7 * n); paintMeals(); };
+  week.replaceChildren(h('div', { class: 'calbar title' },
+    h('button', { class: 'ghost', 'aria-label': 'Previous week', onclick: () => move(-1) }, '‹'),
+    h('strong', {}, 'Week of ' + formatKey(mealWeek, { month: 'long', day: 'numeric' })),
+    h('button', { class: 'ghost', 'aria-label': 'Next week', onclick: () => move(1) }, '›')),
+    h('button', { class: 'ghost', onclick: () => {
+      const names = Array.from({ length: 7 }, (_, i) => mealsFor(addDays(mealWeek, i))).flatMap(m => SLOTS.map(([k]) => m[k]).filter(Boolean));
+      const added = addGroceries(names.flatMap(n => ingredients(favorites.find(f => f.name === n))));
+      toast(added ? `Added ${added} to your grocery list.` : 'Nothing new to add. Ingredients come from your favorites.');
+    } }, 'Add this week’s ingredients to my list'),
+    h('div', { class: 'days7' }, Array.from({ length: 7 }, (_, i) => {
+      const date = addDays(mealWeek, i), m = mealsFor(date);
+      return h('div', { class: 'mealday' }, h('h3', {}, short(date) + (date === today ? ' · today' : '')),
+        SLOTS.map(([k, label]) => h('button', { class: 'slot', 'data-slot': `${date} ${k}`, onclick: () => slotForm(date, k) },
+          h('span', { class: 'when' }, label), h('span', {}, m[k] || '+'))));
+    })));
+  const list = [...groceries].sort((a, b) => a.done - b.done || a.created - b.created);
+  document.getElementById('grocerylist').replaceChildren(...(list.length ? list.map(g => h('li', { class: g.done ? 'done' : '' },
+    h('input', { type: 'checkbox', checked: g.done, 'aria-label': 'Got ' + g.name, onchange: e => store.update('groceries', g.id, { done: e.target.checked }) }),
+    h('span', { class: 'text' }, g.name),
+    h('button', { class: 'ghost', 'aria-label': 'Remove ' + g.name, onclick: () => store.remove('groceries', g.id) }, '✕'))) : [h('li', { class: 'empty' }, 'Your list is empty.')]));
+  document.getElementById('cleardone').hidden = !groceries.some(g => g.done);
+  const favs = easyFirst();
+  document.getElementById('lownote').textContent = lowDay() ? 'Low-energy day: showing only your easy meals.' : '';
+  document.getElementById('favs').replaceChildren(...(favs.length ? favs.map(f => {
+    const { id, ...data } = f;
+    return h('li', { class: 'fav' }, h('span', { class: 'text' }, h('strong', {}, f.name), f.easy && h('span', { class: 'fine' }, ' · easy')),
+      h('span', { class: 'row' }, h('button', { class: 'ghost', onclick: () => slotForm(today, 'dinner', f.name) }, 'Add to week'),
+        h('button', { class: 'ghost', 'aria-label': 'Add ingredients for ' + f.name, onclick: () => toast(`Added ${addGroceries(ingredients(f))} to your list.`) }, '🛒'),
+        h('button', { class: 'ghost', 'aria-label': 'Edit ' + f.name, onclick: () => favForm(f) }, '✎'),
+        h('button', { class: 'ghost', 'aria-label': 'Delete ' + f.name, onclick: () => { store.remove('favorites', id); toast('Favorite deleted.', 'Undo', () => store.put('favorites', id, data)); } }, '✕')));
+  }) : [h('li', { class: 'empty' }, favorites.length ? 'No favorites marked easy yet.' : 'Add your own, or tap an idea below.')]));
+  const have = new Set(favorites.map(f => f.name));
+  document.getElementById('ideas').replaceChildren(...IDEAS.filter(([n]) => !have.has(n)).map(([name, list]) =>
+    h('button', { class: 'chip', onclick: () => store.add('favorites', { name, ingredients: list, easy: true }) }, '+ ' + name)));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -682,12 +799,18 @@ export function cleanBackup(json) {
     .map(s => ({ id: s.id, jobId: s.jobId, date: s.date, start: s.start, end: s.end, breakMin: Number(s.breakMin) || 0 }));
   const checkins = (json.data.checkins || []).filter(c => day(c.id))
     .map(c => ({ id: c.id, energy: str(c.energy, 12), mood: str(c.mood, 12), note: str(c.note, 500) }));
+  const meals = (json.data.meals || []).filter(m => day(m.id))
+    .map(m => ({ id: m.id, breakfast: str(m.breakfast, 80), lunch: str(m.lunch, 80), dinner: str(m.dinner, 80), snack: str(m.snack, 80) }));
+  const groceries = (json.data.groceries || []).filter(g => ok(g) && typeof g.name === 'string')
+    .map(g => ({ id: g.id, name: str(g.name, 80), done: !!g.done, created: Number(g.created) || 0 }));
+  const favorites = (json.data.favorites || []).filter(x => ok(x) && typeof x.name === 'string')
+    .map(x => ({ id: x.id, name: str(x.name, 80), ingredients: str(x.ingredients, 500), easy: !!x.easy }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites };
 }
 
 function settingsPage(main) {
@@ -705,6 +828,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
+        for (const c of ['meals', 'groceries', 'favorites']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -774,12 +898,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

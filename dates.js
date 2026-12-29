@@ -102,3 +102,69 @@ export function estimatePay(shifts, jobs, from, to, taxPct = 0) {
   const tax = Math.round(gross * taxPct / 100);
   return { minutes, gross, tax, net: gross - tax };
 }
+
+// Quick capture: plain rules (no AI) that guess where a typed line belongs.
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+const MONTH_NAMES = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+function realDate(year, month, day) {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString().slice(0, 10) : '';
+}
+function comingDate(month, day, today) {
+  const year = Number(today.slice(0, 4)), first = realDate(year, month, day);
+  return first && first >= today ? first : realDate(year + 1, month, day);
+}
+
+export function parseCapture(input, today) {
+  let text = input.trim().replace(/\s+/g, ' ').replace(/[.!]+$/, '');
+  const noted = text.match(/^(?:note|idea|journal)\s*[:\-]\s*(.+)$/i);
+  if (noted) return { kind: 'note', title: noted[1] };
+  const listed = text.match(/^grocer(?:y|ies)\s*[:\-]\s*(.+)$/i)
+    || text.match(/^(?:please )?(?:add|put|buy|get) (.+?) (?:to|on) (?:the |my )?(?:grocery|groceries|shopping)(?: list)?$/i);
+  const items = s => s.split(/\s*,\s*/).map(x => x.trim()).filter(Boolean);
+  if (listed) return { kind: 'grocery', items: items(listed[1]), title: listed[1] };
+
+  let date = '', time = '';
+  const take = (re, read) => {
+    const m = text.match(re);
+    if (!m) return false;
+    const value = read(m);
+    if (!value) return false;
+    text = (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
+    return value;
+  };
+  const clockTime = (h, m, half) => {
+    if (h > 23 || m > 59 || (half && (h > 12 || !h))) return '';
+    if (half) h = (h % 12) + (half.toLowerCase() === 'p' ? 12 : 0);
+    else if (h >= 1 && h <= 6) h += 12; // "at 3" almost always means the afternoon
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  };
+  time = take(/\b(?:at )?(\d{1,2})(?::(\d{2}))? ?([ap])\.?m\b\.?/i, m => clockTime(+m[1], +(m[2] || 0), m[3]))
+    || take(/\bat (\d{1,2})(?::(\d{2}))?(?![\d/])/i, m => clockTime(+m[1], +(m[2] || 0)))
+    || take(/\b(?:at )?noon\b/i, () => '12:00') || '';
+  date = take(/\b(?:today|tonight)\b/i, () => today)
+    || take(/\btomorrow\b/i, () => addDays(today, 1))
+    || take(/\bin (\d{1,3}) (day|week)s?\b/i, m => addDays(today, +m[1] * (m[2].toLowerCase() === 'week' ? 7 : 1)))
+    || take(/\b(?:(?:on|by|this|next) )?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i, m => {
+      const ahead = (WEEKDAYS.indexOf(m[1].toLowerCase()) - weekday(today) + 7) % 7;
+      return addDays(today, ahead || 7);
+    })
+    || take(/\b(?:(?:on|by) )?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? (\d{1,2})(?:st|nd|rd|th)?\b/i,
+      m => comingDate(MONTH_NAMES.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, +m[2], today))
+    || take(/\b(?:(?:on|by) )?(\d{1,2})\/(\d{1,2})\b/, m => comingDate(+m[1], +m[2], today)) || '';
+
+  const asked = /^(?:please )?(?:remind me(?: to)?|i need to|need to|don'?t forget(?: to)?|remember to|todo:?|to do:?)\s+/i;
+  const isTask = asked.test(text);
+  const title = text.replace(asked, '').replace(/\s+(?:on|at|by)$/i, '').trim() || input.trim();
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const cat = /\b(practice|competition|guard)\b/i.test(title) ? 'guard' : /\b(doctor|dentist|appointment|appt|therapy|checkup)\b/i.test(title) ? 'appt'
+    : /\b(vet|groom(?:er|ing)?)\b/i.test(title) ? 'pets' : /\b(oil change|tires?|mechanic)\b/i.test(title) ? 'car'
+    : /\b(shift|work|interview)\b/i.test(title) ? 'work' : /\b(party|birthday|date night|dinner with|lunch with)\b/i.test(title) ? 'people' : 'personal';
+  const happening = !isTask && /\b(appointment|appt|dentist|doctor|vet|meeting|interview|party|practice|competition|shift|date night|dinner with|lunch with)\b/i.test(title);
+  if (time || (date && happening)) return { kind: 'event', title: cap(title), date: date || today, time, cat };
+  if (isTask || date || /^(call|text|email|pay|clean|wash|take|schedule|book|send|return|pick up|finish|make|feed|buy|get|water|drop off|fill|renew|cancel|order)\b/i.test(title)) {
+    if (!isTask && !date && /^(buy|get) /i.test(title)) return { kind: 'grocery', items: items(title.replace(/^(buy|get) /i, '')), title };
+    return { kind: 'task', title: cap(title), date: date || today };
+  }
+  return { kind: 'note', title: input.trim() };
+}

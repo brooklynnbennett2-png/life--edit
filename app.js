@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, dayNumber, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
+import { parseCapture, toKey, dayNumber, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], people = [], goals = [], wins = [], resets = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], people = [], goals = [], wins = [], resets = [], notes = [], captures = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -160,6 +160,8 @@ function shell() {
   else if (r === 'guard') guardPage(main);
   else if (r === 'people') peoplePage(main);
   else if (r === 'goals') goalsPage(main);
+  else if (r === 'notes') notesPage(main);
+  else if (r === 'assistant') assistantPage(main);
   else if (r === 'resets') resetsPage(main);
   else if (r === 'house') housePage(main);
   else if (r === 'meals') mealsPage(main);
@@ -183,7 +185,7 @@ function homePage(main) {
   const input = h('input', { id: 'dump', placeholder: 'What’s on your mind?', 'aria-label': 'Add to brain dump', maxlength: 500, autocomplete: 'off' });
   main.append(
     h('header', {}, h('p', { class: 'hand' }, formatKey(today) + ' ' + motif()),
-      h('h1', {}, `${greeting(new Date().getHours())}, ${profile.name}`)),
+      h('h1', {}, `${greeting(new Date().getHours())}, ${profile.name}`), h('a', { class: 'btn', href: '#go-assistant' }, '✨ Quick capture')),
     h('div', { class: 'grid' },
       card('How is your energy?', h('div', { class: 'row' }, [['low', 'Low 🌙'], ['normal', 'Normal ☁️'], ['productive', 'Productive ☀️']].map(([v, l]) =>
         h('button', { class: 'chip', 'aria-pressed': String(energy === v), onclick: () => setEnergy(v) }, l))),
@@ -1370,6 +1372,128 @@ function paintResets() {
   popped = '';
 }
 
+/* ---------- notes ---------- */
+let noteSearch = '';
+
+function writeNote(note) {
+  const title = h('input', { value: note?.title || '', required: true, maxlength: 100 });
+  const text = h('textarea', { rows: 10, maxlength: 10000 }, note?.text || '');
+  dialogForm(note ? 'Edit note' : 'New note', () => {
+    const data = { title: title.value.trim(), text: text.value.trim(), pinned: !!note?.pinned, updated: Date.now() };
+    if (!data.title) return false;
+    note ? store.put('notes', note.id, data) : store.add('notes', data);
+  }, field('Title', title), field('Note', text));
+}
+
+function notesPage(main) {
+  const search = h('input', { type: 'search', placeholder: 'Search notes', 'aria-label': 'Search notes', value: noteSearch, oninput: e => { noteSearch = e.target.value; paintNotes(); } });
+  main.append(h('h1', {}, 'Notes'), h('section', { class: 'card' }, h('button', { onclick: () => writeNote() }, '+ New note'), search, h('ul', { id: 'notelist' })));
+  paintNotes();
+}
+
+function paintNotes() {
+  const box = document.getElementById('notelist');
+  if (!box) return;
+  const q = noteSearch.trim().toLowerCase();
+  const list = notes.filter(n => !q || (n.title + ' ' + n.text).toLowerCase().includes(q)).sort((a, b) => b.pinned - a.pinned || b.updated - a.updated);
+  const open = new Set([...box.querySelectorAll('details[open]')].map(d => d.dataset.id));
+  box.replaceChildren(...(list.length ? list.map(n => {
+    const { id, ...data } = n;
+    return h('li', {}, h('details', { class: 'text', 'data-id': id, open: open.has(id) }, h('summary', {}, (n.pinned ? '📌 ' : '') + n.title), h('p', { class: 'notes' }, n.text || 'No details.')),
+      h('button', { class: 'ghost', 'aria-pressed': String(n.pinned), 'aria-label': (n.pinned ? 'Unpin ' : 'Pin ') + n.title, onclick: () => store.update('notes', id, { pinned: !n.pinned }) }, n.pinned ? 'Unpin' : 'Pin'),
+      h('button', { class: 'ghost', 'aria-label': 'Edit ' + n.title, onclick: () => writeNote(n) }, '✎'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + n.title, onclick: () => { store.remove('notes', id); toast('Note deleted.', 'Undo', () => store.put('notes', id, data)); } }, '✕'));
+  }) : [h('li', { class: 'empty' }, q ? 'No notes match that.' : 'No notes yet.')]));
+}
+
+/* ---------- assistant ---------- */
+const summaryParts = { schedule: true, tasks: true, bills: false, goals: false };
+const KINDS = { task: 'Task', event: 'Calendar', grocery: 'Grocery list', note: 'Note' };
+
+// Saves one captured line in the chosen place and returns what was created, so it can be undone or moved.
+function place(guess, kind) {
+  const today = toKey(), title = guess.title.slice(0, 80);
+  if (kind === 'event') {
+    const date = guess.date || today;
+    const id = store.add('events', { title, where: '', cat: guess.cat || 'personal', date, start: guess.time || '', end: '', repeat: '', until: '', notes: '', days: [], skip: {} });
+    return { items: [{ col: 'events', id }], label: `Calendar: ${title} · ${short(date)}${guess.time ? ' at ' + clock(guess.time) : ''}` };
+  }
+  if (kind === 'task') {
+    const date = guess.date || today;
+    const id = store.add('tasks', { title, every: 'once', time: 'any', essential: false, log: {}, day: 0, start: date });
+    return { items: [{ col: 'tasks', id }], label: `Task: ${title} · ${date === today ? 'today' : short(date)}` };
+  }
+  if (kind === 'grocery') {
+    const names = (guess.items || [title]).slice(0, 30).map(x => x.slice(0, 80));
+    return { items: names.map((name, i) => ({ col: 'groceries', id: store.add('groceries', { name, done: false, created: Date.now() + i }) })), label: 'Grocery list: ' + names.join(', ') };
+  }
+  const id = store.add('notes', { title: guess.title.slice(0, 100), text: guess.title.length > 100 ? guess.title : '', pinned: false, updated: Date.now() });
+  return { items: [{ col: 'notes', id }], label: 'Note: ' + guess.title.slice(0, 80) };
+}
+const unplace = c => c.items.forEach(x => store.remove(x.col, x.id));
+
+function capture(text) {
+  const guess = parseCapture(text, toKey());
+  store.add('captures', { text, kind: guess.kind, ...place(guess, guess.kind), created: Date.now() });
+}
+function moveCapture(c, kind) {
+  const guess = parseCapture(c.text, toKey());
+  if (kind === 'grocery' && !guess.items) guess.items = [guess.title];
+  unplace(c);
+  store.put('captures', c.id, { text: c.text, kind, ...place(guess, kind), created: c.created });
+}
+
+function summaryText(parts) {
+  const today = toKey(), out = [`My planner summary for ${formatKey(today)}. Please help me plan, gently and practically.`];
+  const section = (title, lines) => out.push('', title + ':', ...(lines.length ? lines.map(x => '- ' + x) : ['- nothing listed']));
+  if (parts.schedule) section('Next 7 days', Array.from({ length: 7 }, (_, i) => addDays(today, i)).flatMap(d => [
+    ...eventsOn(events, d).map(e => `${short(d)} ${e.start ? clock(e.start) : ''} ${e.title}`.replace(/\s+/g, ' ')),
+    ...shiftsOn(d).map(s => `${short(d)} work shift ${clock(s.start)} to ${clock(s.end)}`)]));
+  if (parts.tasks) section('Tasks waiting today', todayTasks(tasks, today).filter(t => !t.state).map(t => t.task.title));
+  if (parts.bills) section('Unpaid bills in the next 14 days', Array.from({ length: 14 }, (_, i) => addDays(today, i)).flatMap(d =>
+    billsOn(bills, d).filter(b => (b.paid?.[d.slice(0, 7)] || 0) < b.cents).map(b => `${short(d)} ${b.name} ${money(b.cents - (b.paid?.[d.slice(0, 7)] || 0))}`)));
+  if (parts.goals) section('Goals', goals.map(g => `${g.title} (${percent(g.steps)}% of steps done)`));
+  return out.join('\n');
+}
+
+function assistantPage(main) {
+  const input = h('input', { id: 'capture', placeholder: 'Remind me to call the vet Friday', 'aria-label': 'Quick capture', maxlength: 300, autocomplete: 'off' });
+  const parts = summaryParts;
+  const preview = h('textarea', { rows: 8, readonly: true, 'aria-label': 'Summary preview' });
+  const choose = (key, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: parts[key], onchange: e => { parts[key] = e.target.checked; paintSummary(); } }), label);
+  main.append(h('h1', {}, 'Assistant'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'Quick capture'),
+      h('form', { class: 'row', onsubmit: e => { e.preventDefault(); const v = input.value.trim(); if (v) { input.value = ''; capture(v); } } }, input, h('button', { type: 'submit' }, 'Sort it')),
+      h('p', { class: 'fine' }, 'Try: “add milk, eggs to groceries”, “dentist Jan 12 at 3pm”, “note: gift idea”. This uses simple rules, not AI, so check where it lands.'),
+      h('ul', { id: 'captures' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Ask Claude for help'),
+      h('p', { class: 'soft' }, 'Choose what to include, then copy and paste it into a Claude chat. Nothing is sent on its own.'),
+      choose('schedule', 'My schedule'), choose('tasks', 'Today’s tasks'), choose('bills', 'Upcoming bills (includes amounts)'), choose('goals', 'My goals'),
+      preview, h('button', { onclick: async () => {
+        paintSummary();
+        try { await navigator.clipboard.writeText(preview.value); toast('Copied.'); } catch { preview.select(); toast('Press and hold the text to copy it.'); }
+      } }, 'Copy summary'))));
+  paintCaptures();
+}
+
+function paintSummary() {
+  const el = document.querySelector('[aria-label="Summary preview"]');
+  if (el) el.value = summaryText(summaryParts);
+}
+
+function paintCaptures() {
+  paintSummary();
+  const box = document.getElementById('captures');
+  if (!box) return;
+  const list = [...captures].sort((a, b) => b.created - a.created).slice(0, 8);
+  box.replaceChildren(...(list.length ? list.map(c => {
+    const pick = select(c.kind, Object.entries(KINDS), v => moveCapture(c, v));
+    pick.setAttribute('aria-label', 'Move ' + c.text);
+    return h('li', { class: 'capture' }, h('span', { class: 'text' }, c.label, h('br'), h('span', { class: 'fine' }, 'You typed: ' + c.text)), pick,
+      h('button', { class: 'ghost', 'aria-label': 'Undo ' + c.text, onclick: () => { unplace(c); store.remove('captures', c.id); toast('Removed.'); } }, 'Undo'));
+  }) : [h('li', { class: 'empty' }, 'What you capture shows here.')]));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -1433,13 +1557,18 @@ export function cleanBackup(json) {
   const wins = (json.data.wins || []).filter(w => ok(w) && typeof w.text === 'string' && day(w.date))
     .map(w => ({ id: w.id, text: str(w.text, 200), date: w.date, created: Number(w.created) || 0 }));
   const resets = (json.data.resets || []).filter(r => RESETS.some(x => x[0] === r.id)).map(r => ({ id: r.id, steps: steps(r.steps) }));
+  const notes = (json.data.notes || []).filter(n => ok(n) && typeof n.title === 'string')
+    .map(n => ({ id: n.id, title: str(n.title, 100), text: str(n.text, 10000), pinned: !!n.pinned, updated: Number(n.updated) || 0 }));
+  const captures = (json.data.captures || []).filter(c => ok(c) && Object.hasOwn(KINDS, c.kind) && typeof c.text === 'string')
+    .map(c => ({ id: c.id, text: str(c.text, 300), kind: c.kind, label: str(c.label, 3000), created: Number(c.created) || 0,
+      items: (Array.isArray(c.items) ? c.items : []).filter(x => ['events', 'tasks', 'groceries', 'notes'].includes(x?.col) && ok(x)).map(x => ({ col: x.col, id: x.id })) }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (p.car && typeof p.car === 'object') profile.car = Object.fromEntries([...CAR_TEXT.map(([k, , n]) => [k, str(p.car[k], n)]), ...RENEW.map(([k]) => [k, day(p.car[k]) ? p.car[k] : ''])]);
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes, people, goals, wins, resets };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes, people, goals, wins, resets, notes, captures };
 }
 
 function settingsPage(main) {
@@ -1457,7 +1586,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes', 'people', 'goals', 'wins', 'resets']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes', 'people', 'goals', 'wins', 'resets', 'notes', 'captures']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -1527,12 +1656,13 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; people = []; goals = []; wins = []; resets = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; people = []; goals = []; wins = []; resets = []; notes = []; captures = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'goals') { goals = items; paintGoals(); } else if (c === 'wins') { wins = items; paintGoals(); } else if (c === 'resets') { resets = items; paintResets(); } else if (c === 'people') { people = items; paintPeople(); paintCalendar(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'notes') { notes = items; paintNotes(); } else if (c === 'captures') { captures = items; paintCaptures(); } else if (c === 'goals') { goals = items; paintGoals(); } else if (c === 'wins') { wins = items; paintGoals(); } else if (c === 'resets') { resets = items; paintResets(); } else if (c === 'people') { people = items; paintPeople(); paintCalendar(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      paintSummary();
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

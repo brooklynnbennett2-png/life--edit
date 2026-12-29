@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], checkins = [], period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -155,6 +155,7 @@ function shell() {
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
   else if (r === 'work') workPage(main);
+  else if (r === 'wellness') wellnessPage(main);
   else if (r === 'calendar') calendarPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
     h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
@@ -177,7 +178,7 @@ function homePage(main) {
       h('h1', {}, `${greeting(new Date().getHours())}, ${profile.name}`)),
     h('div', { class: 'grid' },
       card('How is your energy?', h('div', { class: 'row' }, [['low', 'Low 🌙'], ['normal', 'Normal ☁️'], ['productive', 'Productive ☀️']].map(([v, l]) =>
-        h('button', { class: 'chip', 'aria-pressed': String(energy === v), onclick: () => store.saveProfile({ energy: { date: today, level: v } }) }, l))),
+        h('button', { class: 'chip', 'aria-pressed': String(energy === v), onclick: () => setEnergy(v) }, l))),
         h('p', { class: 'soft' }, energy === 'low' ? 'Small counts. Water, something to eat, and one tiny thing is enough.'
           : energy ? 'Saved for today.' : 'No wrong answer.'),
         h('p', { class: 'fine' }, 'Low shows only your essentials.')),
@@ -400,7 +401,7 @@ function paintTasks() {
 }
 
 /* ---------- calendar ---------- */
-const CATS = { work: ['Work', '#8FA383'], personal: ['Personal', '#D5788F'], people: ['People', '#9D88B8'], pets: ['Pets', '#C9973F'], car: ['Car', '#6F93A8'], guard: ['Winter Guard', '#B5533F'], other: ['Other', '#9A8577'] };
+const CATS = { work: ['Work', '#8FA383'], personal: ['Personal', '#D5788F'], people: ['People', '#9D88B8'], pets: ['Pets', '#C9973F'], car: ['Car', '#6F93A8'], guard: ['Winter Guard', '#B5533F'], appt: ['Appointment', '#5E9C94'], other: ['Other', '#9A8577'] };
 const clock = t => { const [h_, m] = t.split(':').map(Number); return `${h_ % 12 || 12}:${String(m).padStart(2, '0')} ${h_ < 12 ? 'AM' : 'PM'}`; };
 const dot = color => h('span', { class: 'dot', style: 'background:' + color, 'aria-hidden': 'true' });
 const isPayday = date => nextPayday(profile.payAnchor, date)?.days === 0;
@@ -415,7 +416,7 @@ function calendarPage(main) {
 function agenda(date, editable) {
   const rows = eventsOn(events, date).map(e => h('li', {}, dot(CATS[e.cat]?.[1] || CATS.other[1]),
     h('span', { class: 'text' }, e.title, h('br'), h('span', { class: 'fine' },
-      (e.start ? clock(e.start) + (e.end ? ' – ' + clock(e.end) : '') : 'All day') + ' · ' + (CATS[e.cat]?.[0] || 'Other')), e.notes && h('span', { class: 'fine notes' }, e.notes)),
+      (e.start ? clock(e.start) + (e.end ? ' – ' + clock(e.end) : '') : 'All day') + ' · ' + (CATS[e.cat]?.[0] || 'Other') + (e.where ? ' · ' + e.where : '')), e.notes && h('span', { class: 'fine notes' }, e.notes)),
     editable && h('button', { class: 'ghost', 'aria-label': 'Edit ' + e.title, onclick: () => eventForm(e, date) }, '✎')));
   for (const s of shiftsOn(date)) rows.push(h('li', {}, dot(CATS.work[1]),
     h('span', { class: 'text' }, 'Shift · ' + jobName(s.jobId), h('br'), h('span', { class: 'fine' }, `${clock(s.start)} – ${clock(s.end)}`)),
@@ -470,9 +471,10 @@ function paintCalendar() {
     h('button', { class: 'ghost', onclick: () => eventForm() }, '+ Add on this day'));
 }
 
-function eventForm(ev, onDate) {
+function eventForm(ev, onDate, kind) {
   const title = h('input', { value: ev?.title || '', required: true, maxlength: 80 });
-  const cat = select(ev?.cat || 'personal', Object.entries(CATS).map(([k, v]) => [k, v[0]]));
+  const where = h('input', { value: ev?.where || '', maxlength: 100 });
+  const cat = select(ev?.cat || kind || 'personal', Object.entries(CATS).map(([k, v]) => [k, v[0]]));
   const date = h('input', { type: 'date', required: true, value: ev?.date || calDay || toKey() });
   const start = h('input', { type: 'time', value: ev?.start || '' }), end = h('input', { type: 'time', value: ev?.end || '' });
   const repeat = select(ev?.repeat || '', [['', 'Does not repeat'], ['week', 'Weekly'], ['2week', 'Every two weeks'], ['month', 'Monthly on this date'], ['year', 'Every year']], () => showDays());
@@ -485,16 +487,16 @@ function eventForm(ev, onDate) {
   const until = h('input', { type: 'date', value: ev?.until || '' });
   const d = h('dialog', {}, h('h2', {}, ev ? 'Edit event' : 'New event'), h('form', { onsubmit: e => {
     e.preventDefault();
-    const data = { title: title.value.trim(), cat: cat.value, date: date.value, start: start.value, end: start.value ? end.value : '',
+    const data = { title: title.value.trim(), where: where.value.trim(), cat: cat.value, date: date.value, start: start.value, end: start.value ? end.value : '',
       repeat: repeat.value, until: repeat.value ? until.value : '', notes: notes.value.trim(),
       days: ['week', '2week'].includes(repeat.value) ? boxes.filter(b => b.checked).map(b => Number(b.value)) : [], skip: ev?.skip || {} };
     if (!data.title || !data.date) return;
     ev ? store.put('events', ev.id, data) : store.add('events', data);
-    calDay = data.date; d.remove(); paintCalendar();
-  } }, field('Title', title), field('Type', cat), field(ev?.repeat ? 'First date' : 'Date', date),
+    calDay = data.date; d.remove(); paintCalendar(); paintWellness();
+  } }, field('Title', title), field('Type', cat), field('Where (optional)', where), field(ev?.repeat ? 'First date' : 'Date', date),
     field('Starts (leave empty for all day)', start), field('Ends', end), field('Repeats', repeat), dayPick, field('Repeat until (optional)', until), field('Notes', notes),
     ev && h('div', { class: 'row' },
-      ev.repeat && h('button', { type: 'button', class: 'ghost', onclick: () => { store.update('events', ev.id, { skip: { ...ev.skip, [onDate]: true } }); d.remove(); } }, 'Remove just ' + short(onDate)),
+      ev.repeat && h('button', { type: 'button', class: 'ghost', onclick: () => { store.update('events', ev.id, { skip: { ...ev.skip, [onDate]: true } }); d.remove(); paintWellness(); } }, 'Remove just ' + short(onDate)),
       h('button', { type: 'button', class: 'danger', onclick: () => {
         const { id, ...data } = ev; store.remove('events', id); d.remove();
         toast('Event deleted.', 'Undo', () => store.put('events', id, data));
@@ -591,6 +593,68 @@ function paintWork() {
       onchange: e => store.saveProfile({ actualPay: { ...profile.actualPay, [period.from]: toCents(e.target.value) } }) })));
 }
 
+/* ---------- wellness ---------- */
+const ENERGY = [['low', 'Low 🌙'], ['normal', 'Normal ☁️'], ['productive', 'Productive ☀️']];
+const MOODS = [['great', 'Great 😊'], ['okay', 'Okay 🙂'], ['meh', 'Meh 😐'], ['anxious', 'Anxious 😟'], ['sad', 'Sad 😔'], ['tired', 'Tired 😴']];
+const checkin = date => checkins.find(c => c.id === date);
+
+function saveCheckin(patch) {
+  const today = toKey(), { id, ...old } = checkin(today) || {};
+  store.put('checkins', today, { ...old, ...patch });
+}
+function setEnergy(level) {
+  saveCheckin({ energy: level });
+  store.saveProfile({ energy: { date: toKey(), level } });
+}
+
+function wellnessPage(main) {
+  const note = h('textarea', { id: 'note', rows: 3, maxlength: 500, placeholder: 'Anything you want to remember about today (optional)',
+    'aria-label': 'Note about today', onchange: e => saveCheckin({ note: e.target.value.trim() }) });
+  main.append(h('h1', {}, 'Wellness'), h('div', { class: 'grid' },
+    card('Today’s check-in', h('h3', {}, 'Energy'), h('div', { class: 'row', id: 'energypick' }), h('h3', {}, 'Mood (optional)'), h('div', { class: 'row', id: 'moodpick' }),
+      h('h3', {}, 'A short note'), note),
+    card('Last 14 days', h('ul', { id: 'history' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Appointments'), h('button', { onclick: () => eventForm(null, null, 'appt') }, '+ Add an appointment'),
+      h('ul', { id: 'appts' }), h('p', { class: 'fine' }, 'These also show on your calendar.'))));
+  paintWellness();
+}
+
+// The next date an appointment happens, or its own date if it is over.
+function nextDate(e, today) {
+  if (!e.repeat) return e.date;
+  for (let i = 0, d = today; i < 400; i++, d = addDays(today, i)) if (eventsOn([e], d).length) return d;
+  return e.date;
+}
+
+function paintWellness() {
+  const box = document.getElementById('history');
+  if (!box) return;
+  const today = toKey(), mine = checkin(today) || {};
+  const energy = profile.energy?.date === today ? profile.energy.level : mine.energy;
+  const chips = (id, options, current, choose) => document.getElementById(id).replaceChildren(...options.map(([v, l]) =>
+    h('button', { class: 'chip', 'aria-pressed': String(current === v), onclick: () => choose(current === v ? '' : v) }, l)));
+  chips('energypick', ENERGY, energy, setEnergy);
+  chips('moodpick', MOODS, mine.mood, mood => saveCheckin({ mood }));
+  const note = document.getElementById('note');
+  if (document.activeElement !== note) note.value = mine.note || '';
+  box.replaceChildren(...Array.from({ length: 14 }, (_, i) => {
+    const date = addDays(today, -i), c = checkin(date) || {};
+    const words = [ENERGY.find(x => x[0] === c.energy)?.[1], MOODS.find(x => x[0] === c.mood)?.[1]].filter(Boolean).join(' · ');
+    return h('li', {}, h('span', { class: 'when' }, short(date)), h('span', { class: 'text' }, words, c.note && h('span', { class: 'fine notes' }, c.note)));
+  }));
+  const appts = events.filter(e => e.cat === 'appt').map(e => ({ e, date: nextDate(e, today) }))
+    .sort((a, b) => (a.date < today) - (b.date < today) || a.date.localeCompare(b.date));
+  document.getElementById('appts').replaceChildren(...(appts.length ? appts.map(({ e, date }) => {
+    const { id, ...data } = e;
+    return h('li', { class: date < today ? 'past' : '' }, h('span', { class: 'text' }, h('strong', {}, e.title), h('br'),
+      h('span', { class: 'fine' }, [date < today ? 'Past' : null, short(date), e.start && clock(e.start), e.where].filter(Boolean).join(' · '))),
+      h('button', { class: 'ghost', 'aria-label': 'Edit ' + e.title, onclick: () => eventForm(e, date) }, '✎'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + e.title, onclick: () => {
+        store.remove('events', id); toast('Appointment deleted.', 'Undo', () => store.put('events', id, data));
+      } }, '✕'));
+  }) : [h('li', { class: 'empty' }, 'No appointments yet.')]));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -607,7 +671,7 @@ export function cleanBackup(json) {
       log: Object.fromEntries(Object.entries(t.log || {}).filter(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && /^[ds]\d{4}-\d\d-\d\d$/.test(v))) }));
   const day = v => /^\d{4}-\d\d-\d\d$/.test(v || ''), time = v => /^\d\d:\d\d$/.test(v || '') ? v : '';
   const events = (json.data.events || []).filter(e => /^[\w-]{1,100}$/.test(e.id) && typeof e.title === 'string' && day(e.date))
-    .map(e => ({ id: e.id, title: e.title.slice(0, 80), date: e.date, cat: Object.hasOwn(CATS, e.cat) ? e.cat : 'other', start: time(e.start), end: time(e.end),
+    .map(e => ({ id: e.id, title: e.title.slice(0, 80), where: String(e.where || '').slice(0, 100), date: e.date, cat: Object.hasOwn(CATS, e.cat) ? e.cat : 'other', start: time(e.start), end: time(e.end),
       repeat: ['week', '2week', 'month', 'year'].includes(e.repeat) ? e.repeat : '', notes: String(e.notes || '').slice(0, 1000),
       days: Array.isArray(e.days) ? e.days.filter(n => Number.isInteger(n) && n >= 0 && n <= 6) : [], until: day(e.until) ? e.until : '',
       skip: Object.fromEntries(Object.keys(e.skip || {}).filter(day).map(k => [k, true])) }));
@@ -616,12 +680,14 @@ export function cleanBackup(json) {
     .map(j => ({ id: j.id, name: str(j.name, 60), role: str(j.role, 60), rate: j.rate, manager: str(j.manager, 60), phone: str(j.phone, 30), availability: str(j.availability, 500), notes: str(j.notes, 1000) }));
   const shifts = (json.data.shifts || []).filter(s => ok(s) && ok({ id: s.jobId }) && day(s.date) && time(s.start) && time(s.end))
     .map(s => ({ id: s.id, jobId: s.jobId, date: s.date, start: s.start, end: s.end, breakMin: Number(s.breakMin) || 0 }));
+  const checkins = (json.data.checkins || []).filter(c => day(c.id))
+    .map(c => ({ id: c.id, energy: str(c.energy, 12), mood: str(c.mood, 12), note: str(c.note, 500) }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins };
 }
 
 function settingsPage(main) {
@@ -638,6 +704,7 @@ function settingsPage(main) {
         data.events.forEach(({ id, ...e }) => store.put('events', id, e));
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
+        data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -707,12 +774,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

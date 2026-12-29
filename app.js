@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
+import { toKey, dayNumber, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -155,6 +155,8 @@ function shell() {
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
   else if (r === 'work') workPage(main);
+  else if (r === 'pets') petsPage(main);
+  else if (r === 'car') carPage(main);
   else if (r === 'house') housePage(main);
   else if (r === 'meals') mealsPage(main);
   else if (r === 'wellness') wellnessPage(main);
@@ -192,6 +194,8 @@ function homePage(main) {
         : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
       card('Bills in the next 2 weeks', h('ul', { id: 'homebills' }), h('a', { class: 'btn', href: '#go-money' }, 'All bills')),
       card('Chores due', h('ul', { id: 'homechores' }), h('a', { class: 'btn', href: '#go-house' }, 'Household')),
+      card('Pet care due', h('ul', { id: 'homecare' }), h('a', { class: 'btn', href: '#go-pets' }, 'Pets')),
+      card('My Kicks', h('ul', { id: 'homecar' }), h('a', { class: 'btn', href: '#go-car' }, 'My Kicks')),
       card('Today’s meals', h('ul', { id: 'homemeals' }), h('a', { class: 'btn', href: '#go-meals' }, 'Plan meals')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
         h('form', { class: 'row', onsubmit: e => {
@@ -199,7 +203,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar();
 }
 
 function paintDump() {
@@ -425,6 +429,8 @@ function agenda(date, editable) {
   for (const s of shiftsOn(date)) rows.push(h('li', {}, dot(CATS.work[1]),
     h('span', { class: 'text' }, 'Shift · ' + jobName(s.jobId), h('br'), h('span', { class: 'fine' }, `${clock(s.start)} – ${clock(s.end)}`)),
     editable && h('button', { class: 'ghost', 'aria-label': `Edit shift, ${jobName(s.jobId)}`, onclick: () => shiftForm(s) }, '✎')));
+  for (const c of care.filter(x => x.due === date)) rows.push(h('li', {}, dot(CATS.pets[1]), h('span', { class: 'text' }, `${petName(c.petId)}: ${c.title}`)));
+  for (const r of carReminders().filter(x => x.date === date)) rows.push(h('li', {}, dot(CATS.car[1]), h('span', { class: 'text' }, r.title)));
   for (const b of billsOn(bills, date)) {
     const paid = (b.paid?.[date.slice(0, 7)] || 0) >= b.cents;
     rows.push(h('li', { class: paid ? 'done' : '' }, h('span', { 'aria-hidden': 'true' }, '💌'),
@@ -457,7 +463,7 @@ function paintCalendar() {
     return h('div', {}, h('h3', {}, short(d) + (d === today ? ' · today' : '')), h('ul', {}, agenda(d, true)));
   }));
   const cells = monthGrid(month).map(d => {
-    const colors = [...shiftsOn(d).map(() => CATS.work[1]), ...eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1])];
+    const colors = [...shiftsOn(d).map(() => CATS.work[1]), ...care.filter(c => c.due === d).map(() => CATS.pets[1]), ...carReminders().filter(r => r.date === d).map(() => CATS.car[1]), ...eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1])];
     const due = billsOn(bills, d).length, pay = isPayday(d);
     return h('button', { class: 'day' + (d.slice(0, 7) === month ? '' : ' out') + (d === today ? ' today' : ''), 'data-date': d, 'aria-pressed': String(d === calDay),
       'aria-label': `${formatKey(d)}: ${colors.length} events, ${due} bills${pay ? ', payday' : ''}`, onclick: () => { calDay = d; paintCalendar(); } },
@@ -870,6 +876,222 @@ function paintHouse() {
   document.getElementById('clearbought').hidden = !supplies.some(g => g.done);
 }
 
+/* ---------- pets ---------- */
+const CARE_EVERY = [['1', 'Daily'], ['7', 'Weekly'], ['14', 'Every two weeks'], ['30', 'Monthly'], ['90', 'Every 3 months'], ['365', 'Yearly'], ['0', 'Just once']];
+const CARE_IDEAS = [['Buy food', 30], ['Clean litter box', 1], ['Flea treatment', 30], ['Vet checkup', 365], ['Shots', 365]];
+const PHOTO = /^data:image\/jpeg;base64,[A-Za-z0-9+/=]{1,200000}$/;
+const petName = id => pets.find(p => p.id === id)?.name || 'Pet';
+function careNext(date, every) {
+  const months = { 30: 1, 90: 3, 365: 12 }[every];
+  return months ? dueDate(addMonths(date.slice(0, 7), months), Number(date.slice(8))) : addDays(date, every);
+}
+function age(born) {
+  if (!born || born > toKey()) return '';
+  const [y, m, d] = born.split('-').map(Number), now = new Date();
+  const months = (now.getFullYear() - y) * 12 + now.getMonth() + 1 - m - (now.getDate() < d ? 1 : 0);
+  return months < 12 ? `${months} month${months === 1 ? '' : 's'} old` : `${Math.floor(months / 12)} year${months < 24 ? '' : 's'} old`;
+}
+// Shrink a photo so it fits comfortably in the free database.
+async function smallPhoto(file) {
+  const img = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  const side = Math.min(img.width, img.height), c = h('canvas', { width: 320, height: 320 });
+  c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 320, 320);
+  return c.toDataURL('image/jpeg', 0.75);
+}
+
+function petForm(pet) {
+  const text = (v, max, extra = {}) => h('input', { value: v || '', maxlength: max, ...extra });
+  const name = text(pet?.name, 40, { required: true }), type = text(pet?.type, 40, { placeholder: 'Cat, dog…' });
+  const born = h('input', { type: 'date', value: pet?.born || '' });
+  const vet = text(pet?.vet, 60), phone = text(pet?.vetPhone, 30, { type: 'tel' }), food = text(pet?.food, 80);
+  const notes = h('textarea', { rows: 3, maxlength: 1000 }, pet?.notes || '');
+  let photo = pet?.photo || '';
+  const file = h('input', { type: 'file', accept: 'image/*', onchange: async e => {
+    try { photo = await smallPhoto(e.target.files[0]); } catch { toast('That photo would not open. Try a JPG or PNG.'); e.target.value = ''; }
+  } });
+  dialogForm(pet ? 'Edit pet' : 'New pet', () => {
+    const data = { name: name.value.trim(), type: type.value.trim(), born: born.value, vet: vet.value.trim(), vetPhone: phone.value.trim(), food: food.value.trim(), notes: notes.value.trim(), photo };
+    if (!data.name) return false;
+    pet ? store.put('pets', pet.id, data) : store.add('pets', data);
+  }, field('Name', name), field('Type', type), field('Birthday (a guess is fine)', born), field('Photo (optional)', file),
+    field('Vet', vet), field('Vet phone', phone), field('Food brand', food), field('Notes', notes));
+}
+
+function careForm(petId, item) {
+  const title = h('input', { value: item?.title || '', required: true, maxlength: 80, placeholder: 'Food, litter, shots…' });
+  const due = h('input', { type: 'date', required: true, value: item?.due || toKey() });
+  const every = select(String(item?.every ?? 30), CARE_EVERY);
+  dialogForm(item ? 'Edit reminder' : 'New reminder', () => {
+    const data = { petId, title: title.value.trim(), due: due.value, every: Number(every.value), last: item?.last || '', prev: item?.prev || '' };
+    if (!data.title || !data.due) return false;
+    item ? store.put('care', item.id, data) : store.add('care', data);
+  }, field('What', title), field('Next due', due), field('How often', every),
+    !item && h('div', { class: 'row picks' }, CARE_IDEAS.map(([name, n]) => h('button', { type: 'button', class: 'chip', onclick: () => { title.value = name; every.value = String(n); } }, name))));
+}
+
+function checkCare(c, done) {
+  const today = toKey();
+  if (done) store.update('care', c.id, { last: today, prev: c.due, due: c.every ? careNext(today, c.every) : c.due });
+  else store.update('care', c.id, { last: '', due: c.prev || today, prev: '' });
+}
+
+function careRow(c, full) {
+  const today = toKey(), doneToday = c.last === today, finished = !c.every && c.last, late = !finished && !doneToday && c.due < today;
+  const { id, ...data } = c;
+  const when = finished ? 'Done ' + short(c.last) : doneToday ? 'Done today, next ' + short(c.due) : late ? 'Waiting since ' + short(c.due) : c.due === today ? 'Due today' : 'Due ' + short(c.due);
+  return h('li', { class: (doneToday || finished ? 'done' : '') + (late ? ' waiting' : '') },
+    h('input', { type: 'checkbox', checked: doneToday || !!finished, 'aria-label': `Done: ${c.title} for ${petName(c.petId)}`, onchange: e => checkCare(c, e.target.checked) }),
+    h('span', { class: 'text' }, full ? c.title : `${petName(c.petId)}: ${c.title}`, h('br'), h('span', { class: 'fine' }, when)),
+    full && h('button', { class: 'ghost', 'aria-label': `Edit ${c.title} for ${petName(c.petId)}`, onclick: () => careForm(c.petId, c) }, '✎'),
+    full && h('button', { class: 'ghost', 'aria-label': `Delete ${c.title} for ${petName(c.petId)}`, onclick: () => { store.remove('care', id); toast('Reminder deleted.', 'Undo', () => store.put('care', id, data)); } }, '✕'));
+}
+
+function petsPage(main) {
+  main.append(h('h1', {}, 'Pets'), h('button', { onclick: () => petForm() }, '+ Add a pet'), h('div', { class: 'grid', id: 'petcards' }));
+  paintPets();
+}
+
+function paintPets() {
+  const today = toKey(), sorted = [...care].sort((a, b) => a.due.localeCompare(b.due) || a.title.localeCompare(b.title));
+  const home = document.getElementById('homecare');
+  if (home) {
+    const due = sorted.filter(c => c.last === today || (c.due <= today && !(c.last && !c.every)));
+    home.replaceChildren(...(due.length ? due.map(c => careRow(c)) : [h('li', { class: 'empty' }, pets.length ? 'Nothing due today.' : 'Add your pets on the Pets page.')]));
+  }
+  const box = document.getElementById('petcards');
+  if (!box) return;
+  const line = (label, value) => value && h('p', { class: 'notes' }, h('strong', {}, label + ': '), value);
+  box.replaceChildren(...(pets.length ? [...pets].sort((a, b) => a.name.localeCompare(b.name)).map(p => {
+    const mine = sorted.filter(c => c.petId === p.id);
+    return card(null, h('div', { class: 'pethead' },
+      PHOTO.test(p.photo) ? h('img', { src: p.photo, alt: p.name, class: 'petpic' }) : h('span', { class: 'petpic', 'aria-hidden': 'true' }, '🐾'),
+      h('div', {}, h('h2', {}, p.name), h('p', { class: 'soft' }, [p.type, age(p.born)].filter(Boolean).join(' · ')))),
+      line('Food', p.food), line('Vet', p.vet), line('Vet phone', p.vetPhone), line('Notes', p.notes),
+      h('ul', {}, mine.length ? mine.map(c => careRow(c, true)) : h('li', { class: 'empty' }, 'No reminders yet.')),
+      h('div', { class: 'row petactions' }, h('button', { onclick: () => careForm(p.id) }, '+ Reminder'),
+        h('button', { class: 'ghost', 'aria-label': 'Edit ' + p.name, onclick: () => petForm(p) }, 'Edit'),
+        h('button', { class: 'ghost', 'aria-label': 'Delete ' + p.name, onclick: () => confirmBox(`Delete ${p.name} and their reminders?`, 'Delete', () => {
+          mine.forEach(c => store.remove('care', c.id)); store.remove('pets', p.id);
+        }) }, 'Delete')));
+  }) : [h('p', { class: 'empty' }, 'No pets added yet.')]));
+}
+
+/* ---------- car ---------- */
+const SERVICE = ['Oil change', 'Tires', 'Inspection', 'Repair', 'Service visit', 'Other'];
+const RENEW = [['registration', 'Registration renewal'], ['inspection', 'Inspection'], ['insurance', 'Insurance renewal']];
+const CAR_TEXT = [['year', 'Year', 4], ['make', 'Make', 30], ['model', 'Model', 30], ['color', 'Color', 30], ['plate', 'License plate', 12],
+  ['insurer', 'Insurance company', 60], ['policy', 'Policy number', 40], ['warranty', 'Warranty notes', 500], ['gap', 'GAP coverage notes', 500]];
+const myCar = () => ({ year: '2024', make: 'Nissan', model: 'Kicks', ...profile?.car });
+const miles = n => Math.round(n).toLocaleString('en-US') + ' mi';
+const odometer = () => Math.max(0, ...[...carlog, ...gas].filter(x => x.date <= toKey()).map(x => x.miles || 0));
+const newest = (a, b) => b.date.localeCompare(a.date) || (b.miles || 0) - (a.miles || 0);
+
+// Renewal dates, booked visits, and the "next due" from the latest entry of each kind of service.
+function carReminders() {
+  const today = toKey(), out = [];
+  for (const [key, label] of RENEW) if (profile?.car?.[key]) out.push({ title: label, date: profile.car[key] });
+  for (const e of carlog.filter(x => x.date > today)) out.push({ title: e.type + ' booked', date: e.date });
+  for (const type of SERVICE) {
+    const last = carlog.filter(x => x.type === type && x.date <= today).sort(newest)[0];
+    if (!last) continue;
+    const left = last.nextMiles ? last.nextMiles - odometer() : null;
+    if (last.nextDate || last.nextMiles) out.push({ title: type + ' due' + (last.nextMiles ? ' at ' + miles(last.nextMiles) : ''), date: last.nextDate || '', left });
+  }
+  return out.sort((a, b) => (a.date || '9').localeCompare(b.date || '9'));
+}
+
+function reminderRow(r) {
+  const today = toKey(), days = r.date ? dayNumber(r.date) - dayNumber(today) : null;
+  const near = (days !== null && days <= 0) || (r.left !== null && r.left !== undefined && r.left <= 0);
+  const when = [r.date && (days < 0 ? 'Was ' + short(r.date) : days === 0 ? 'Today' : `${short(r.date)} · in ${days} day${days === 1 ? '' : 's'}`),
+    r.left !== null && r.left !== undefined && (r.left > 0 ? miles(r.left) + ' to go' : 'Mileage reached')].filter(Boolean).join(' · ');
+  return h('li', { class: near ? 'waiting' : '' }, dot(CATS.car[1]), h('span', { class: 'text' }, r.title, h('br'), h('span', { class: 'fine' }, when)));
+}
+
+function carForm() {
+  const car = myCar();
+  const inputs = CAR_TEXT.map(([key, label, max]) => [key, label, max > 100 ? h('textarea', { rows: 2, maxlength: max }, car[key] || '') : h('input', { value: car[key] || '', maxlength: max })]);
+  const dates = RENEW.map(([key, label]) => [key, label, h('input', { type: 'date', value: car[key] || '' })]);
+  dialogForm('My car', () => {
+    store.saveProfile({ car: Object.fromEntries([...inputs, ...dates].map(([key, , el]) => [key, el.value.trim()])) });
+  }, ...[...inputs.slice(0, 5), ...dates, ...inputs.slice(5)].map(([, label, el]) => field(label, el)));
+}
+
+const number = (value, step = '1') => h('input', { type: 'number', min: '0', step, inputmode: 'decimal', value: value || '' });
+
+function serviceForm(entry) {
+  const type = select(entry?.type || SERVICE[0], SERVICE.map(x => [x, x]));
+  const date = h('input', { type: 'date', required: true, value: entry?.date || toKey() });
+  const at = number(entry?.miles), cost = number(entry ? entry.cents / 100 : '', '0.01');
+  const notes = h('textarea', { rows: 2, maxlength: 500 }, entry?.notes || '');
+  const nextDate = h('input', { type: 'date', value: entry?.nextDate || '' }), nextMiles = number(entry?.nextMiles);
+  dialogForm(entry ? 'Edit service' : 'New service', () => {
+    const data = { type: type.value, date: date.value, miles: Math.round(Number(at.value)) || 0, cents: toCents(cost.value) || 0, notes: notes.value.trim(),
+      nextDate: nextDate.value, nextMiles: Math.round(Number(nextMiles.value)) || 0 };
+    if (!data.date) return false;
+    entry ? store.put('carlog', entry.id, data) : store.add('carlog', data);
+  }, field('What', type), field('Date (a future date books a visit)', date), field('Mileage', at), field('Cost', cost), field('Notes', notes),
+    field('Next one due on (optional)', nextDate), field('Next one due at mileage (optional)', nextMiles));
+}
+
+function gasForm(fill) {
+  const date = h('input', { type: 'date', required: true, max: toKey(), value: fill?.date || toKey() });
+  const gallons = number(fill?.gallons, '0.001'), cost = number(fill ? fill.cents / 100 : '', '0.01'), at = number(fill?.miles);
+  gallons.required = at.required = true;
+  const full = h('input', { type: 'checkbox', checked: !!fill?.full });
+  dialogForm(fill ? 'Edit gas' : 'Gas stop', () => {
+    const data = { date: date.value, gallons: Number(gallons.value), cents: toCents(cost.value) || 0, miles: Math.round(Number(at.value)), full: full.checked };
+    if (!data.date || !(data.gallons > 0) || !(data.miles > 0)) return false;
+    fill ? store.put('gas', fill.id, data) : store.add('gas', data);
+  }, field('Date', date), field('Gallons', gallons), field('Total paid', cost), field('Mileage on the dash', at),
+    h('label', { class: 'check' }, full, 'I filled the tank all the way'));
+}
+
+// Full tank to full tank is exact. Without two full tanks, fall back to a rough average once there are four stops.
+function mpg() {
+  const list = [...gas].sort((a, b) => a.miles - b.miles);
+  const fulls = list.map((g, i) => g.full ? i : -1).filter(i => i >= 0);
+  const span = (from, to) => (list[to].miles - list[from].miles) / list.slice(from + 1, to + 1).reduce((n, g) => n + g.gallons, 0);
+  if (fulls.length > 1) return { value: span(fulls[0], fulls.at(-1)), rough: false };
+  return list.length > 3 ? { value: span(0, list.length - 1), rough: true } : null;
+}
+
+function logRow(label, detail, item, collection, edit) {
+  const { id, ...data } = item;
+  return h('li', {}, h('span', { class: 'text' }, label, h('br'), h('span', { class: 'fine' }, detail), item.notes && h('span', { class: 'fine notes' }, item.notes)),
+    h('button', { class: 'ghost', 'aria-label': 'Edit ' + label, onclick: () => edit(item) }, '✎'),
+    h('button', { class: 'ghost', 'aria-label': 'Delete ' + label, onclick: () => { store.remove(collection, id); toast('Deleted.', 'Undo', () => store.put(collection, id, data)); } }, '✕'));
+}
+
+function carPage(main) {
+  main.append(h('h1', {}, 'My Kicks'), h('div', { class: 'grid' },
+    card('My car', h('div', { id: 'carinfo' }), h('button', { onclick: carForm }, 'Edit car details')),
+    card('Coming up', h('ul', { id: 'carnext' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Maintenance log'), h('button', { onclick: () => serviceForm() }, '+ Add service'), h('ul', { id: 'carlog' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Gas log'), h('button', { onclick: () => gasForm() }, '+ Add gas stop'), h('div', { id: 'mpg' }), h('ul', { id: 'gaslog' }))));
+  paintCar();
+}
+
+function paintCar() {
+  const fill = (id, rows) => document.getElementById(id)?.replaceChildren(...rows);
+  const empty = text => [h('li', { class: 'empty' }, text)];
+  const all = carReminders();
+  const soon = all.filter(r => (r.date && dayNumber(r.date) - dayNumber(toKey()) <= 30) || (typeof r.left === 'number' && r.left <= 500));
+  fill('homecar', soon.length ? soon.map(reminderRow) : empty('Nothing due soon.'));
+  if (!document.getElementById('carinfo')) return;
+  const car = myCar(), odo = odometer();
+  fill('carinfo', [h('p', { class: 'count' }, `${car.year} ${car.make} ${car.model}`),
+    ...[['Color', car.color], ['Plate', car.plate], ['Mileage', odo ? miles(odo) : ''], ['Insurance', car.insurer], ['Policy', car.policy], ['Warranty', car.warranty], ['GAP', car.gap]]
+      .filter(x => x[1]).map(([k, v]) => h('p', { class: 'notes' }, h('strong', {}, k + ': '), v))]);
+  fill('carnext', all.length ? all.map(reminderRow) : empty('Add renewal dates in your car details.'));
+  fill('carlog', carlog.length ? [...carlog].sort(newest).map(e => logRow(e.type, [short(e.date) + ', ' + e.date.slice(0, 4), e.miles && miles(e.miles), e.cents && money(e.cents)].filter(Boolean).join(' · '), e, 'carlog', serviceForm)) : empty('No service logged yet.'));
+  const avg = mpg();
+  fill('mpg', avg && avg.value > 0 && avg.value < 200
+    ? [h('p', { class: 'count' }, avg.value.toFixed(1) + ' MPG'), h('p', { class: 'fine' }, avg.rough ? 'Rough estimate. It gets exact after two full tanks.' : 'Measured from full tank to full tank.')]
+    : [h('p', { class: 'fine' }, 'MPG shows after two full tanks, or a rough guess after four gas stops.')]);
+  fill('gaslog', gas.length ? [...gas].sort(newest).map(g => logRow('Gas ' + short(g.date), [g.gallons + ' gal', g.cents && money(g.cents), g.cents && money(g.cents / g.gallons) + '/gal', miles(g.miles), g.full && 'full tank'].filter(Boolean).join(' · '), g, 'gas', gasForm)) : empty('No gas stops yet.'));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -907,12 +1129,22 @@ export function cleanBackup(json) {
     .map(c => ({ id: c.id, name: str(c.name, 80), room: ROOMS.includes(c.room) ? c.room : 'Whole house', every: c.every, who: str(c.who, 8), essential: !!c.essential, due: c.due, last: day(c.last) ? c.last : '', prev: day(c.prev) ? c.prev : '' }));
   const supplies = (json.data.supplies || []).filter(g => ok(g) && typeof g.name === 'string')
     .map(g => ({ id: g.id, name: str(g.name, 80), done: !!g.done, created: Number(g.created) || 0 }));
+  const pets = (json.data.pets || []).filter(x => ok(x) && typeof x.name === 'string')
+    .map(x => ({ id: x.id, name: str(x.name, 40), type: str(x.type, 40), born: day(x.born) ? x.born : '', vet: str(x.vet, 60), vetPhone: str(x.vetPhone, 30), food: str(x.food, 80), notes: str(x.notes, 1000), photo: PHOTO.test(x.photo) ? x.photo : '' }));
+  const care = (json.data.care || []).filter(c => ok(c) && ok({ id: c.petId }) && typeof c.title === 'string' && day(c.due) && [0, 1, 7, 14, 30, 90, 365].includes(c.every))
+    .map(c => ({ id: c.id, petId: c.petId, title: str(c.title, 80), due: c.due, every: c.every, last: day(c.last) ? c.last : '', prev: day(c.prev) ? c.prev : '' }));
+  const count = v => Number.isFinite(v) && v >= 0 && v < 1e8 ? v : 0;
+  const carlog = (json.data.carlog || []).filter(e => ok(e) && SERVICE.includes(e.type) && day(e.date))
+    .map(e => ({ id: e.id, type: e.type, date: e.date, miles: count(e.miles), cents: count(e.cents), notes: str(e.notes, 500), nextDate: day(e.nextDate) ? e.nextDate : '', nextMiles: count(e.nextMiles) }));
+  const gas = (json.data.gas || []).filter(g => ok(g) && day(g.date) && count(g.gallons) && count(g.miles))
+    .map(g => ({ id: g.id, date: g.date, gallons: g.gallons, cents: count(g.cents), miles: g.miles, full: !!g.full }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
+  if (p.car && typeof p.car === 'object') profile.car = Object.fromEntries([...CAR_TEXT.map(([k, , n]) => [k, str(p.car[k], n)]), ...RENEW.map(([k]) => [k, day(p.car[k]) ? p.car[k] : ''])]);
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas };
 }
 
 function settingsPage(main) {
@@ -930,7 +1162,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -1000,12 +1232,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

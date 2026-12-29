@@ -1,4 +1,4 @@
-const CACHE = 'life-edit-v3'; // raise the number when you change files
+const CACHE = 'life-edit-v13'; // raise the number when you change files
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'store.js', 'cloud.js', 'config.js', 'dates.js', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil(caches.keys()

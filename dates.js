@@ -58,3 +58,27 @@ export function todayTasks(tasks, today) {
     return [{ task, date, state: log ? (log[0] === 's' ? 'skip' : 'done') : '' }];
   });
 }
+
+// Calendar events: one-off, weekly or every two weeks on chosen days, monthly, yearly. Single days are removable.
+export const weekday = date => new Date(date + 'T12:00:00Z').getUTCDay();
+export function eventsOn(events, date) {
+  return events.filter(e => {
+    if (date < e.date || (e.until && date > e.until) || e.skip?.[date]) return false;
+    if (e.repeat === 'week' || e.repeat === '2week') {
+      const days = e.days?.length ? e.days : [weekday(e.date)];
+      const weeks = (dayNumber(date) - weekday(date) - dayNumber(e.date) + weekday(e.date)) / 7;
+      return days.includes(weekday(date)) && (e.repeat === 'week' || weeks % 2 === 0);
+    }
+    if (e.repeat === 'month') return dueDate(date.slice(0, 7), Number(e.date.slice(8))) === date;
+    if (e.repeat === 'year') return date.slice(5) === e.date.slice(5)
+      || (e.date.slice(5) === '02-29' && date.slice(5) === '02-28' && dueDate(date.slice(0, 4) + '-02', 29) === date);
+    return date === e.date;
+  }).sort((a, b) => (a.start || '').localeCompare(b.start || '') || a.title.localeCompare(b.title));
+}
+export const billsOn = (bills, date) => bills.filter(b => date.slice(0, 7) >= b.start && dueDate(date.slice(0, 7), b.day) === date);
+export function monthGrid(month) { // whole weeks, Sunday first
+  const first = month + '-01', start = addDays(first, -new Date(first + 'T12:00:00Z').getUTCDay());
+  const last = dueDate(month, 31), cells = [];
+  for (let d = start; d <= last || cells.length % 7; d = addDays(d, 1)) cells.push(d);
+  return cells;
+}

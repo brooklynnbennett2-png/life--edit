@@ -52,3 +52,14 @@ main#main{padding:0 16px calc(96px + env(safe-area-inset-bottom))}#status{margin
 .bottom a{flex:1;flex-direction:column;gap:0;font-size:.75rem;padding:.25rem}}
 h3{font-family:var(--serif);margin:1.2rem 0 0;font-size:1.15rem}
 li.bill{flex-wrap:wrap}li.bill .row button{padding:0 .9rem}dialog .field{min-width:240px}
+.calbar{display:flex;gap:.5rem;align-items:center;margin-top:.6rem}.calbar.title{justify-content:space-between}.calbar h2{margin:0;font-size:1.3rem;text-align:center}
+.month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;margin-top:.6rem;text-align:center}
+.month .day{flex-direction:column;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:2px 0;min-height:52px;font-weight:400}
+.month .day.out{opacity:.45}.month .day.today{border:2px solid var(--ink);font-weight:700}.month .day[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
+.marks{display:flex;gap:2px;justify-content:center;font-size:.6rem;min-height:1rem;align-items:center;overflow:hidden}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}
+dialog{max-height:90vh;overflow:auto}
+.month .day.today{background:var(--accent);color:var(--on-accent)}.month .day.today[aria-pressed=true]{box-shadow:0 0 0 2px var(--ink) inset}
+.month{touch-action:pan-y}textarea{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:.5rem .9rem;width:100%}
+.days{border:0;padding:0;margin:0 0 .8rem;display:flex;flex-wrap:wrap;gap:.3rem .8rem;max-width:300px}.days label{display:flex;gap:.3rem;align-items:center}
+.notes{display:block;white-space:pre-wrap}

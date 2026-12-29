@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks } from './dates.js';
+import { toKey, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -154,6 +154,7 @@ function shell() {
   else if (r === 'settings') settingsPage(main);
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
+  else if (r === 'calendar') calendarPage(main);
   else if (r === 'more') main.append(h('h1', {}, 'Everything else'),
     h('div', { class: 'tiles' }, visible().filter(s => !TABS.includes(s[0])).map(navLink)));
   else {
@@ -179,6 +180,7 @@ function homePage(main) {
         h('p', { class: 'soft' }, energy === 'low' ? 'Small counts. Water, something to eat, and one tiny thing is enough.'
           : energy ? 'Saved for today.' : 'No wrong answer.'),
         h('p', { class: 'fine' }, 'Low shows only your essentials.')),
+      h('section', { class: 'card wide' }, h('h2', {}, 'Today’s schedule'), h('ul', { id: 'homeagenda' }), h('a', { class: 'btn', href: '#go-calendar' }, 'Open calendar')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Today'), h('div', { class: 'todaylist' })),
       card('Payday', pay
         ? [h('p', { class: 'count' }, pay.days === 0 ? 'Today!' : `${pay.days} day${pay.days === 1 ? '' : 's'}`),
@@ -191,7 +193,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks();
+  paintDump(); paintBills(); paintTasks(); paintCalendar();
 }
 
 function paintDump() {
@@ -335,11 +337,11 @@ function tasksPage(main) {
 function taskForm(task) {
   const title = h('input', { value: task?.title || '', required: true, maxlength: 80 });
   const every = select(task?.every || 'day', [['day', 'Every day'], ['week', 'Every week'], ['month', 'Every month'], ['once', 'Just once']], () => show());
-  const weekday = select(String(task?.every === 'week' ? task.day : new Date().getDay()), DAYS.map((d, i) => [String(i), d]));
+  const dayOfWeek = select(String(task?.every === 'week' ? task.day : new Date().getDay()), DAYS.map((d, i) => [String(i), d]));
   const date = h('input', { type: 'date', value: task?.start || toKey() });
   const time = select(task?.time || 'any', TIMES);
   const essential = h('input', { type: 'checkbox', checked: task?.essential });
-  const dayField = field('Which day', weekday), dateField = field('Date', date);
+  const dayField = field('Which day', dayOfWeek), dateField = field('Date', date);
   const show = () => {
     dayField.hidden = every.value !== 'week'; dateField.hidden = !['month', 'once'].includes(every.value);
     dateField.firstChild.textContent = every.value === 'once' ? 'Date' : 'First date';
@@ -349,7 +351,7 @@ function taskForm(task) {
     const kind = every.value, name = title.value.trim();
     if (!name || (['month', 'once'].includes(kind) && !date.value)) return;
     const data = { title: name, every: kind, time: time.value, essential: essential.checked, log: task?.log || {},
-      day: kind === 'week' ? Number(weekday.value) : kind === 'month' ? Number(date.value.slice(8)) : 0,
+      day: kind === 'week' ? Number(dayOfWeek.value) : kind === 'month' ? Number(date.value.slice(8)) : 0,
       start: ['month', 'once'].includes(kind) ? date.value : task?.start || toKey() };
     if (kind === 'month' && task?.every === 'month' && date.value === task.start) data.day = task.day;
     task ? store.put('tasks', task.id, data) : store.add('tasks', data);
@@ -396,6 +398,107 @@ function paintTasks() {
   }) : [h('li', { class: 'empty' }, 'Nothing here yet.')]));
 }
 
+/* ---------- calendar ---------- */
+const CATS = { work: ['Work', '#8FA383'], personal: ['Personal', '#D5788F'], people: ['People', '#9D88B8'], pets: ['Pets', '#C9973F'], car: ['Car', '#6F93A8'], guard: ['Winter Guard', '#B5533F'], other: ['Other', '#9A8577'] };
+const clock = t => { const [h_, m] = t.split(':').map(Number); return `${h_ % 12 || 12}:${String(m).padStart(2, '0')} ${h_ < 12 ? 'AM' : 'PM'}`; };
+const dot = color => h('span', { class: 'dot', style: 'background:' + color, 'aria-hidden': 'true' });
+const isPayday = date => nextPayday(profile.payAnchor, date)?.days === 0;
+
+function calendarPage(main) {
+  calDay ||= toKey();
+  main.append(h('h1', {}, 'Calendar'), h('section', { class: 'card' },
+    h('button', { onclick: () => eventForm() }, '+ Add an event'), h('div', { id: 'cal' })));
+  paintCalendar();
+}
+
+function agenda(date, editable) {
+  const rows = eventsOn(events, date).map(e => h('li', {}, dot(CATS[e.cat]?.[1] || CATS.other[1]),
+    h('span', { class: 'text' }, e.title, h('br'), h('span', { class: 'fine' },
+      (e.start ? clock(e.start) + (e.end ? ' – ' + clock(e.end) : '') : 'All day') + ' · ' + (CATS[e.cat]?.[0] || 'Other')), e.notes && h('span', { class: 'fine notes' }, e.notes)),
+    editable && h('button', { class: 'ghost', 'aria-label': 'Edit ' + e.title, onclick: () => eventForm(e, date) }, '✎')));
+  for (const b of billsOn(bills, date)) {
+    const paid = (b.paid?.[date.slice(0, 7)] || 0) >= b.cents;
+    rows.push(h('li', { class: paid ? 'done' : '' }, h('span', { 'aria-hidden': 'true' }, '💌'),
+      h('span', { class: 'text' }, `${b.name} due · ${money(b.cents)}` + (paid ? ' · paid' : ''))));
+  }
+  if (isPayday(date)) rows.unshift(h('li', {}, h('span', { 'aria-hidden': 'true' }, '💵'), h('span', { class: 'text' }, 'Payday')));
+  return rows.length ? rows : [h('li', { class: 'empty' }, 'Nothing planned.')];
+}
+
+function paintCalendar() {
+  const home = document.getElementById('homeagenda');
+  if (home) home.replaceChildren(...agenda(toKey()));
+  const box = document.getElementById('cal');
+  if (!box) return;
+  const today = toKey(), month = calDay.slice(0, 7);
+  const move = n => {
+    if (calView === 'week') calDay = addDays(calDay, 7 * n);
+    else { const m = addMonths(month, n); calDay = m === today.slice(0, 7) ? today : m + '-01'; }
+    paintCalendar();
+  };
+  const view = (v, label) => h('button', { class: 'chip', 'aria-pressed': String(calView === v), onclick: () => { calView = v; paintCalendar(); } }, label);
+  const weekStart = addDays(calDay, -new Date(calDay + 'T12:00:00Z').getUTCDay());
+  const title = calView === 'month' ? formatKey(month + '-01', { month: 'long', year: 'numeric' }) : 'Week of ' + formatKey(weekStart, { month: 'long', day: 'numeric' });
+  const head = h('div', {}, h('div', { class: 'row calbar' }, view('month', 'Month'), view('week', 'Week'),
+    h('button', { class: 'ghost', onclick: () => { calDay = today; paintCalendar(); } }, 'Today')),
+    h('div', { class: 'calbar title' }, h('button', { class: 'ghost', 'aria-label': 'Previous', onclick: () => move(-1) }, '‹'),
+      h('h2', {}, title), h('button', { class: 'ghost', 'aria-label': 'Next', onclick: () => move(1) }, '›')));
+  if (calView === 'week') return box.replaceChildren(head, ...Array.from({ length: 7 }, (_, i) => {
+    const d = addDays(weekStart, i);
+    return h('div', {}, h('h3', {}, short(d) + (d === today ? ' · today' : '')), h('ul', {}, agenda(d, true)));
+  }));
+  const cells = monthGrid(month).map(d => {
+    const colors = eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1]);
+    const due = billsOn(bills, d).length, pay = isPayday(d);
+    return h('button', { class: 'day' + (d.slice(0, 7) === month ? '' : ' out') + (d === today ? ' today' : ''), 'data-date': d, 'aria-pressed': String(d === calDay),
+      'aria-label': `${formatKey(d)}: ${colors.length} events, ${due} bills${pay ? ', payday' : ''}`, onclick: () => { calDay = d; paintCalendar(); } },
+      h('span', {}, String(Number(d.slice(8)))), h('span', { class: 'marks' }, colors.slice(0, 3).map(dot), due ? '💌' : null, pay ? '💵' : null));
+  });
+  let from = null;
+  const grid = h('div', { class: 'month', ontouchstart: e => { from = [e.touches[0].clientX, e.touches[0].clientY]; }, ontouchend: e => {
+    if (!from) return;
+    const dx = e.changedTouches[0].clientX - from[0], dy = e.changedTouches[0].clientY - from[1];
+    from = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) move(dx < 0 ? 1 : -1);
+  } }, ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => h('b', { 'aria-hidden': 'true' }, x)), cells);
+  box.replaceChildren(head, grid,
+    h('h3', {}, formatKey(calDay)), h('ul', {}, agenda(calDay, true)),
+    h('button', { class: 'ghost', onclick: () => eventForm() }, '+ Add on this day'));
+}
+
+function eventForm(ev, onDate) {
+  const title = h('input', { value: ev?.title || '', required: true, maxlength: 80 });
+  const cat = select(ev?.cat || 'personal', Object.entries(CATS).map(([k, v]) => [k, v[0]]));
+  const date = h('input', { type: 'date', required: true, value: ev?.date || calDay || toKey() });
+  const start = h('input', { type: 'time', value: ev?.start || '' }), end = h('input', { type: 'time', value: ev?.end || '' });
+  const repeat = select(ev?.repeat || '', [['', 'Does not repeat'], ['week', 'Weekly'], ['2week', 'Every two weeks'], ['month', 'Monthly on this date'], ['year', 'Every year']], () => showDays());
+  const picked = ev?.days?.length ? ev.days : [weekday(date.value)];
+  const boxes = DAYS.map((name, i) => h('input', { type: 'checkbox', value: String(i), checked: picked.includes(i) }));
+  const dayPick = h('fieldset', { class: 'days' }, h('legend', {}, 'On these days'), boxes.map((box, i) => h('label', {}, box, DAYS[i].slice(0, 3))));
+  const showDays = () => { dayPick.hidden = !['week', '2week'].includes(repeat.value); };
+  const notes = h('textarea', { maxlength: 1000, rows: 3 }, ev?.notes || '');
+  date.addEventListener('change', () => { if (!ev && date.value) boxes.forEach((box, i) => { box.checked = i === weekday(date.value); }); });
+  const until = h('input', { type: 'date', value: ev?.until || '' });
+  const d = h('dialog', {}, h('h2', {}, ev ? 'Edit event' : 'New event'), h('form', { onsubmit: e => {
+    e.preventDefault();
+    const data = { title: title.value.trim(), cat: cat.value, date: date.value, start: start.value, end: start.value ? end.value : '',
+      repeat: repeat.value, until: repeat.value ? until.value : '', notes: notes.value.trim(),
+      days: ['week', '2week'].includes(repeat.value) ? boxes.filter(b => b.checked).map(b => Number(b.value)) : [], skip: ev?.skip || {} };
+    if (!data.title || !data.date) return;
+    ev ? store.put('events', ev.id, data) : store.add('events', data);
+    calDay = data.date; d.remove(); paintCalendar();
+  } }, field('Title', title), field('Type', cat), field(ev?.repeat ? 'First date' : 'Date', date),
+    field('Starts (leave empty for all day)', start), field('Ends', end), field('Repeats', repeat), dayPick, field('Repeat until (optional)', until), field('Notes', notes),
+    ev && h('div', { class: 'row' },
+      ev.repeat && h('button', { type: 'button', class: 'ghost', onclick: () => { store.update('events', ev.id, { skip: { ...ev.skip, [onDate]: true } }); d.remove(); } }, 'Remove just ' + short(onDate)),
+      h('button', { type: 'button', class: 'danger', onclick: () => {
+        const { id, ...data } = ev; store.remove('events', id); d.remove();
+        toast('Event deleted.', 'Undo', () => store.put('events', id, data));
+      } }, ev.repeat ? 'Delete all' : 'Delete')),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'ghost', onclick: () => d.remove() }, 'Cancel'), h('button', { type: 'submit' }, 'Save'))));
+  showDays(); document.body.append(d); d.showModal();
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -410,12 +513,18 @@ export function cleanBackup(json) {
     .map(t => ({ id: t.id, title: t.title.slice(0, 80), every: t.every, start: t.start, day: Number(t.day) || 0,
       time: ['morning', 'any', 'night'].includes(t.time) ? t.time : 'any', essential: !!t.essential,
       log: Object.fromEntries(Object.entries(t.log || {}).filter(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && /^[ds]\d{4}-\d\d-\d\d$/.test(v))) }));
+  const day = v => /^\d{4}-\d\d-\d\d$/.test(v || ''), time = v => /^\d\d:\d\d$/.test(v || '') ? v : '';
+  const events = (json.data.events || []).filter(e => /^[\w-]{1,100}$/.test(e.id) && typeof e.title === 'string' && day(e.date))
+    .map(e => ({ id: e.id, title: e.title.slice(0, 80), date: e.date, cat: Object.hasOwn(CATS, e.cat) ? e.cat : 'other', start: time(e.start), end: time(e.end),
+      repeat: ['week', '2week', 'month', 'year'].includes(e.repeat) ? e.repeat : '', notes: String(e.notes || '').slice(0, 1000),
+      days: Array.isArray(e.days) ? e.days.filter(n => Number.isInteger(n) && n >= 0 && n <= 6) : [], until: day(e.until) ? e.until : '',
+      skip: Object.fromEntries(Object.keys(e.skip || {}).filter(day).map(k => [k, true])) }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks };
+  return { profile, braindump: items, bills, tasks, events };
 }
 
 function settingsPage(main) {
@@ -429,6 +538,7 @@ function settingsPage(main) {
       confirmBox('Restore this backup? Matching items are overwritten; nothing else is removed.', 'Restore', () => {
         data.braindump.forEach(({ id, ...d }) => store.put('braindump', id, d));
         data.tasks.forEach(({ id, ...t }) => store.put('tasks', id, t));
+        data.events.forEach(({ id, ...e }) => store.put('events', id, e));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -498,12 +608,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

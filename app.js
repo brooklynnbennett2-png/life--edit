@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -157,6 +157,7 @@ function shell() {
   else if (r === 'work') workPage(main);
   else if (r === 'pets') petsPage(main);
   else if (r === 'car') carPage(main);
+  else if (r === 'guard') guardPage(main);
   else if (r === 'house') housePage(main);
   else if (r === 'meals') mealsPage(main);
   else if (r === 'wellness') wellnessPage(main);
@@ -481,8 +482,8 @@ function paintCalendar() {
     h('button', { class: 'ghost', onclick: () => eventForm() }, '+ Add on this day'));
 }
 
-function eventForm(ev, onDate, kind) {
-  const title = h('input', { value: ev?.title || '', required: true, maxlength: 80 });
+function eventForm(ev, onDate, kind, name) {
+  const title = h('input', { value: ev?.title || name || '', required: true, maxlength: 80 });
   const where = h('input', { value: ev?.where || '', maxlength: 100 });
   const cat = select(ev?.cat || kind || 'personal', Object.entries(CATS).map(([k, v]) => [k, v[0]]));
   const date = h('input', { type: 'date', required: true, value: ev?.date || calDay || toKey() });
@@ -1092,6 +1093,78 @@ function paintCar() {
   fill('gaslog', gas.length ? [...gas].sort(newest).map(g => logRow('Gas ' + short(g.date), [g.gallons + ' gal', g.cents && money(g.cents), g.cents && money(g.cents / g.gallons) + '/gal', miles(g.miles), g.full && 'full tank'].filter(Boolean).join(' · '), g, 'gas', gasForm)) : empty('No gas stops yet.'));
 }
 
+/* ---------- winter guard ---------- */
+const NOTE_KINDS = ['Routine and counts', 'To work on', 'Practice plan', 'Choreography', 'Team confidence idea', 'Goal', 'My reflection'];
+const PACK_IDEAS = ['Flags and silks', 'Rifles or sabres', 'Spare tape', 'Gloves', 'Show music and speaker', 'First aid kit', 'Water and snacks', 'Phone charger', 'Coaching shirt', 'Comfortable shoes'];
+let noteFilter = '';
+
+function addPacking(name) { store.add('packing', { name, done: false, created: Date.now() }); }
+
+function noteForm(note) {
+  const kind = select(note?.kind || noteFilter || NOTE_KINDS[0], NOTE_KINDS.map(x => [x, x]));
+  const title = h('input', { value: note?.title || '', required: true, maxlength: 80 });
+  const text = h('textarea', { rows: 8, maxlength: 4000 }, note?.text || '');
+  dialogForm(note ? 'Edit note' : 'New note', () => {
+    const data = { kind: kind.value, title: title.value.trim(), text: text.value.trim(), date: note?.date || toKey() };
+    if (!data.title) return false;
+    note ? store.put('guardnotes', note.id, data) : store.add('guardnotes', data);
+  }, field('Kind', kind), field('Title', title), field('Notes', text),
+    h('p', { class: 'fine' }, 'Keep students’ private details out of notes.'));
+}
+
+function guardPage(main) {
+  const item = h('input', { id: 'packitem', placeholder: 'Add something to pack', 'aria-label': 'Add to packing list', maxlength: 80, autocomplete: 'off' });
+  const filter = select(noteFilter, [['', 'All notes'], ...NOTE_KINDS.map(x => [x, x])], v => { noteFilter = v; paintGuard(); });
+  filter.setAttribute('aria-label', 'Show which notes');
+  main.append(h('h1', {}, 'Winter Guard'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'Coming up'),
+      h('div', { class: 'row' }, h('button', { onclick: () => eventForm(undefined, undefined, 'guard', 'Practice') }, '+ Practice'),
+        h('button', { onclick: () => eventForm(undefined, undefined, 'guard', 'Competition') }, '+ Competition')),
+      h('ul', { id: 'guardnext' }), h('p', { class: 'fine' }, 'The next 60 days. These also show on your calendar.')),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Packing checklist'),
+      h('form', { class: 'row', onsubmit: e => { e.preventDefault(); const v = item.value.trim(); if (v) { item.value = ''; addPacking(v); } } }, item, h('button', { type: 'submit' }, 'Add')),
+      h('p', { class: 'soft', id: 'packcount' }), h('ul', { id: 'packlist' }),
+      h('button', { class: 'ghost', id: 'packreset', onclick: () => packing.filter(x => x.done).forEach(x => store.update('packing', x.id, { done: false })) }, 'Uncheck all for next time'),
+      h('div', { class: 'row picks', id: 'packideas' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Coaching notes'), h('div', { class: 'row' }, h('button', { onclick: () => noteForm() }, '+ Add a note'), filter), h('ul', { id: 'guardnotes' }))));
+  paintGuard();
+}
+
+function paintGuard() {
+  const next = document.getElementById('guardnext');
+  if (!next) return;
+  const guard = events.filter(e => e.cat === 'guard'), rows = [];
+  for (let i = 0; i < 60 && rows.length < 10; i++) {
+    const d = addDays(toKey(), i);
+    for (const e of eventsOn(guard, d).sort((a, b) => (a.start || '').localeCompare(b.start || ''))) rows.push(h('li', {}, dot(CATS.guard[1]),
+      h('span', { class: 'text' }, e.title, h('br'), h('span', { class: 'fine' }, [i === 0 ? 'Today' : short(d), e.start ? clock(e.start) + (e.end ? ' – ' + clock(e.end) : '') : 'All day', e.where].filter(Boolean).join(' · ')), e.notes && h('span', { class: 'fine notes' }, e.notes)),
+      h('button', { class: 'ghost', 'aria-label': `Edit ${e.title}, ${short(d)}`, onclick: () => eventForm(e, d) }, '✎')));
+  }
+  next.replaceChildren(...(rows.length ? rows.slice(0, 10) : [h('li', { class: 'empty' }, 'Nothing scheduled yet.')]));
+
+  const list = [...packing].sort((a, b) => a.created - b.created || a.name.localeCompare(b.name));
+  const packed = list.filter(x => x.done).length;
+  document.getElementById('packcount').textContent = !list.length ? '' : packed === list.length ? 'All packed. You’re ready! 🎀' : `${packed} of ${list.length} packed`;
+  document.getElementById('packlist').replaceChildren(...(list.length ? list.map(x => {
+    const { id, ...data } = x;
+    return h('li', { class: x.done ? 'done' : '' },
+      h('input', { type: 'checkbox', checked: x.done, 'aria-label': 'Packed ' + x.name, onchange: e => store.update('packing', id, { done: e.target.checked }) }),
+      h('span', { class: 'text' }, x.name),
+      h('button', { class: 'ghost', 'aria-label': 'Remove ' + x.name, onclick: () => { store.remove('packing', id); toast('Removed.', 'Undo', () => store.put('packing', id, data)); } }, '✕'));
+  }) : [h('li', { class: 'empty' }, 'Build your list once, then reuse it.')]));
+  document.getElementById('packreset').hidden = !packed;
+  const have = new Set(list.map(x => x.name));
+  document.getElementById('packideas').replaceChildren(...PACK_IDEAS.filter(x => !have.has(x)).map(x => h('button', { class: 'chip', onclick: () => addPacking(x) }, '+ ' + x)));
+
+  const notes = guardnotes.filter(n => !noteFilter || n.kind === noteFilter).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
+  document.getElementById('guardnotes').replaceChildren(...(notes.length ? notes.map(n => {
+    const { id, ...data } = n;
+    return h('li', {}, h('details', { class: 'text' }, h('summary', {}, n.title, ' ', h('span', { class: 'fine' }, `${n.kind} · ${short(n.date)}`)), h('p', { class: 'notes' }, n.text || 'No details yet.')),
+      h('button', { class: 'ghost', 'aria-label': 'Edit ' + n.title, onclick: () => noteForm(n) }, '✎'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + n.title, onclick: () => { store.remove('guardnotes', id); toast('Note deleted.', 'Undo', () => store.put('guardnotes', id, data)); } }, '✕'));
+  }) : [h('li', { class: 'empty' }, 'No notes yet.')]));
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -1138,13 +1211,17 @@ export function cleanBackup(json) {
     .map(e => ({ id: e.id, type: e.type, date: e.date, miles: count(e.miles), cents: count(e.cents), notes: str(e.notes, 500), nextDate: day(e.nextDate) ? e.nextDate : '', nextMiles: count(e.nextMiles) }));
   const gas = (json.data.gas || []).filter(g => ok(g) && day(g.date) && count(g.gallons) && count(g.miles))
     .map(g => ({ id: g.id, date: g.date, gallons: g.gallons, cents: count(g.cents), miles: g.miles, full: !!g.full }));
+  const packing = (json.data.packing || []).filter(x => ok(x) && typeof x.name === 'string')
+    .map(x => ({ id: x.id, name: str(x.name, 80), done: !!x.done, created: Number(x.created) || 0 }));
+  const guardnotes = (json.data.guardnotes || []).filter(n => ok(n) && typeof n.title === 'string' && NOTE_KINDS.includes(n.kind) && day(n.date))
+    .map(n => ({ id: n.id, kind: n.kind, title: str(n.title, 80), text: str(n.text, 4000), date: n.date }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (p.car && typeof p.car === 'object') profile.car = Object.fromEntries([...CAR_TEXT.map(([k, , n]) => [k, str(p.car[k], n)]), ...RENEW.map(([k]) => [k, day(p.car[k]) ? p.car[k] : ''])]);
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes };
 }
 
 function settingsPage(main) {
@@ -1162,7 +1239,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -1232,12 +1309,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

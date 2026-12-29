@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -155,6 +155,7 @@ function shell() {
   else if (r === 'money') moneyPage(main);
   else if (r === 'tasks') tasksPage(main);
   else if (r === 'work') workPage(main);
+  else if (r === 'house') housePage(main);
   else if (r === 'meals') mealsPage(main);
   else if (r === 'wellness') wellnessPage(main);
   else if (r === 'calendar') calendarPage(main);
@@ -190,6 +191,7 @@ function homePage(main) {
           h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
         : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
       card('Bills in the next 2 weeks', h('ul', { id: 'homebills' }), h('a', { class: 'btn', href: '#go-money' }, 'All bills')),
+      card('Chores due', h('ul', { id: 'homechores' }), h('a', { class: 'btn', href: '#go-house' }, 'Household')),
       card('Today’s meals', h('ul', { id: 'homemeals' }), h('a', { class: 'btn', href: '#go-meals' }, 'Plan meals')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
         h('form', { class: 'row', onsubmit: e => {
@@ -197,7 +199,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse();
 }
 
 function paintDump() {
@@ -662,7 +664,7 @@ const SLOTS = [['breakfast', 'Breakfast'], ['lunch', 'Lunch'], ['dinner', 'Dinne
 const IDEAS = [['Peanut butter toast', 'bread, peanut butter'], ['Yogurt and banana', 'yogurt, bananas'], ['Oatmeal', 'oats'],
   ['Scrambled eggs', 'eggs'], ['Bean and cheese quesadilla', 'tortillas, refried beans, shredded cheese'], ['Ramen with egg and frozen veggies', 'ramen, eggs, frozen vegetables'],
   ['Pasta with jar sauce', 'pasta, pasta sauce'], ['Rice, beans and salsa', 'rice, canned beans, salsa']];
-const lowDay = () => profile.energy?.date === toKey() && profile.energy.level === 'low';
+const lowDay = () => profile?.energy?.date === toKey() && profile.energy.level === 'low';
 const mealsFor = date => meals.find(m => m.id === date) || {};
 const easyFirst = () => favorites.filter(f => !lowDay() || f.easy).sort((a, b) => a.name.localeCompare(b.name));
 
@@ -772,6 +774,102 @@ function paintMeals() {
     h('button', { class: 'chip', onclick: () => store.add('favorites', { name, ingredients: list, easy: true }) }, '+ ' + name)));
 }
 
+/* ---------- household ---------- */
+const EVERY = [['1', 'Daily'], ['7', 'Weekly'], ['14', 'Every two weeks'], ['30', 'Monthly']];
+const ROOMS = ['Kitchen', 'Bathroom', 'Bedroom', 'Living room', 'Whole house'];
+const WHO = [['me', 'Me'], ['sister', 'My sister'], ['either', 'Either of us']];
+// name, room, how often, essential. Dishes and laundry are already on Tasks.
+const STARTERS = [['Wipe kitchen counters', 'Kitchen', 1, true], ['Take out trash', 'Whole house', 7, true], ['Clean the toilet and sink', 'Bathroom', 7, true],
+  ['Vacuum and sweep', 'Whole house', 7, false], ['Tidy the bedroom', 'Bedroom', 7, false], ['Change the sheets', 'Bedroom', 14, false],
+  ['Clean out the fridge', 'Kitchen', 14, false], ['Scrub the shower', 'Bathroom', 14, false], ['Dust the living room', 'Living room', 30, false]];
+const QUICK = [[5, ['Throw away obvious trash', 'Take cups and plates to the kitchen', 'Clear one surface']],
+  [10, ['Trash and dishes to the kitchen', 'Put dirty clothes in the hamper', 'Wipe the bathroom sink', 'Make the bed']],
+  [15, ['Load or wash a few dishes', 'Wipe kitchen counters', 'Pick up the floor in one room', 'Take out the trash']]];
+const nextDue = (date, every) => every === 30 ? dueDate(addMonths(date.slice(0, 7), 1), Number(date.slice(8))) : addDays(date, every);
+
+function choreForm(chore) {
+  const name = h('input', { value: chore?.name || '', required: true, maxlength: 80 });
+  const room = select(chore?.room || 'Kitchen', ROOMS.map(r => [r, r]));
+  const every = select(String(chore?.every || 7), EVERY);
+  const who = select(chore?.who || 'me', WHO);
+  const due = h('input', { type: 'date', required: true, value: chore?.due || toKey() });
+  const essential = h('input', { type: 'checkbox', checked: chore?.essential });
+  dialogForm(chore ? 'Edit chore' : 'New chore', () => {
+    const data = { name: name.value.trim(), room: room.value, every: Number(every.value), who: who.value, due: due.value, essential: essential.checked, last: chore?.last || '', prev: chore?.prev || '' };
+    if (!data.name || !data.due) return false;
+    chore ? store.put('chores', chore.id, data) : store.add('chores', data);
+  }, field('Chore', name), field('Room', room), field('How often', every), field('Whose turn', who), field('Next due', due),
+    h('label', { class: 'check' }, essential, 'Essential (shows on low-energy days)'));
+}
+
+function checkChore(c, done) {
+  const today = toKey();
+  store.update('chores', c.id, done ? { last: today, prev: c.due, due: nextDue(today, c.every) } : { last: '', due: c.prev || today, prev: '' });
+}
+
+function choreRow(c, full) {
+  const today = toKey(), doneToday = c.last === today;
+  const when = c.due < today ? 'Ready when you are' : c.due === today ? 'Due today' : 'Due ' + short(c.due);
+  const { id, ...data } = c;
+  return h('li', { class: doneToday ? 'done' : '' },
+    h('input', { type: 'checkbox', checked: doneToday, 'aria-label': 'Done: ' + c.name, onchange: e => checkChore(c, e.target.checked) }),
+    h('span', { class: 'text' }, c.name, h('br'), h('span', { class: 'fine' },
+      [doneToday ? 'Done today, next ' + short(c.due) : when, full && EVERY.find(x => x[0] === String(c.every))?.[1], c.who !== 'me' && WHO.find(x => x[0] === c.who)?.[1], full && c.last && !doneToday && 'last ' + short(c.last)].filter(Boolean).join(' · '))),
+    full && h('button', { class: 'ghost', 'aria-label': 'Edit ' + c.name, onclick: () => choreForm(c) }, '✎'),
+    full && h('button', { class: 'ghost', 'aria-label': 'Delete ' + c.name, onclick: () => { store.remove('chores', id); toast('Chore deleted.', 'Undo', () => store.put('chores', id, data)); } }, '✕'));
+}
+
+function housePage(main) {
+  const item = h('input', { id: 'supplyadd', placeholder: 'Running low on…', 'aria-label': 'Add a supply', maxlength: 80, autocomplete: 'off' });
+  main.append(h('h1', {}, 'Household'), h('div', { class: 'grid' },
+    h('section', { class: 'card wide' }, h('h2', {}, 'Chores'), h('button', { onclick: () => choreForm() }, '+ Add a chore'), h('p', { class: 'fine', id: 'chorenote' }), h('div', { id: 'rooms' }),
+      h('h3', {}, 'Starter chores'), h('div', { class: 'row', id: 'starters' })),
+    card('Supplies running low', h('form', { class: 'row', onsubmit: e => {
+      e.preventDefault(); const name = item.value.trim(); if (name) store.add('supplies', { name, done: false, created: Date.now() }); item.value = '';
+    } }, item, h('button', { type: 'submit' }, 'Add')), h('ul', { id: 'supplylist' }),
+      h('button', { class: 'ghost', id: 'clearbought', onclick: () => {
+        const done = supplies.filter(g => g.done);
+        done.forEach(g => store.remove('supplies', g.id));
+        toast(`Cleared ${done.length}.`, 'Undo', () => done.forEach(({ id, ...d }) => store.put('supplies', id, d)));
+      } }, 'Clear bought')),
+    card('Quick resets', QUICK.map(([mins, steps]) => h('details', {}, h('summary', {}, `${mins}-minute reset`),
+      steps.map(s => h('label', { class: 'check' }, h('input', { type: 'checkbox' }), s)))), h('p', { class: 'fine' }, 'Stopping partway still counts.'))));
+  paintHouse();
+}
+
+function paintHouse() {
+  const today = toKey(), low = lowDay();
+  const shown = chores.filter(c => !low || c.essential).sort((a, b) => a.due.localeCompare(b.due) || a.name.localeCompare(b.name));
+  const home = document.getElementById('homechores');
+  if (home) {
+    const due = shown.filter(c => c.due <= today || c.last === today);
+    home.replaceChildren(...(due.length ? due.slice(0, 5).map(c => choreRow(c)) : [h('li', { class: 'empty' }, chores.length ? 'No chores due today.' : 'Add chores on the Household page.')]),
+      ...(due.length > 5 ? [h('li', { class: 'fine' }, `and ${due.length - 5} more`)] : []));
+  }
+  const rooms = document.getElementById('rooms');
+  if (!rooms) return;
+  document.getElementById('chorenote').textContent = low ? 'Low-energy day: showing essential chores only.' : '';
+  rooms.replaceChildren(...(shown.length ? ROOMS.map(room => {
+    const list = shown.filter(c => c.room === room);
+    return list.length && h('div', {}, h('h3', {}, room), h('ul', {}, list.map(c => choreRow(c, true))));
+  }).filter(Boolean) : [h('p', { class: 'empty' }, chores.length ? 'No essential chores. You can rest.' : 'No chores yet. Tap a starter below or add your own.')]));
+  const have = new Set(chores.map(c => c.name));
+  document.getElementById('starters').replaceChildren(...STARTERS.filter(s => !have.has(s[0])).map(([name, room, every, essential]) =>
+    h('button', { class: 'chip', onclick: () => {
+      // Put each new chore on the least busy of the next 7 days so they do not pile up.
+      const days = Array.from({ length: 7 }, (_, i) => addDays(today, i));
+      const load = d => chores.filter(c => c.due === d).length;
+      const due = every === 1 ? today : days.reduce((best, d) => load(d) < load(best) ? d : best);
+      store.add('chores', { name, room, every, essential, who: 'me', due, last: '', prev: '' });
+    } }, '+ ' + name)));
+  const list = [...supplies].sort((a, b) => a.done - b.done || a.created - b.created);
+  document.getElementById('supplylist').replaceChildren(...(list.length ? list.map(g => h('li', { class: g.done ? 'done' : '' },
+    h('input', { type: 'checkbox', checked: g.done, 'aria-label': 'Bought ' + g.name, onchange: e => store.update('supplies', g.id, { done: e.target.checked }) }),
+    h('span', { class: 'text' }, g.name),
+    h('button', { class: 'ghost', 'aria-label': 'Remove ' + g.name, onclick: () => store.remove('supplies', g.id) }, '✕'))) : [h('li', { class: 'empty' }, 'Nothing running low.')]));
+  document.getElementById('clearbought').hidden = !supplies.some(g => g.done);
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -805,12 +903,16 @@ export function cleanBackup(json) {
     .map(g => ({ id: g.id, name: str(g.name, 80), done: !!g.done, created: Number(g.created) || 0 }));
   const favorites = (json.data.favorites || []).filter(x => ok(x) && typeof x.name === 'string')
     .map(x => ({ id: x.id, name: str(x.name, 80), ingredients: str(x.ingredients, 500), easy: !!x.easy }));
+  const chores = (json.data.chores || []).filter(c => ok(c) && typeof c.name === 'string' && day(c.due) && [1, 7, 14, 30].includes(c.every))
+    .map(c => ({ id: c.id, name: str(c.name, 80), room: ROOMS.includes(c.room) ? c.room : 'Whole house', every: c.every, who: str(c.who, 8), essential: !!c.essential, due: c.due, last: day(c.last) ? c.last : '', prev: day(c.prev) ? c.prev : '' }));
+  const supplies = (json.data.supplies || []).filter(g => ok(g) && typeof g.name === 'string')
+    .map(g => ({ id: g.id, name: str(g.name, 80), done: !!g.done, created: Number(g.created) || 0 }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies };
 }
 
 function settingsPage(main) {
@@ -828,7 +930,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -898,12 +1000,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

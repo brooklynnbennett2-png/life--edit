@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], people = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -158,6 +158,7 @@ function shell() {
   else if (r === 'pets') petsPage(main);
   else if (r === 'car') carPage(main);
   else if (r === 'guard') guardPage(main);
+  else if (r === 'people') peoplePage(main);
   else if (r === 'house') housePage(main);
   else if (r === 'meals') mealsPage(main);
   else if (r === 'wellness') wellnessPage(main);
@@ -197,6 +198,7 @@ function homePage(main) {
       card('Chores due', h('ul', { id: 'homechores' }), h('a', { class: 'btn', href: '#go-house' }, 'Household')),
       card('Pet care due', h('ul', { id: 'homecare' }), h('a', { class: 'btn', href: '#go-pets' }, 'Pets')),
       card('My Kicks', h('ul', { id: 'homecar' }), h('a', { class: 'btn', href: '#go-car' }, 'My Kicks')),
+      card('Birthdays and dates', h('ul', { id: 'homepeople' }), h('a', { class: 'btn', href: '#go-people' }, 'People')),
       card('Today’s meals', h('ul', { id: 'homemeals' }), h('a', { class: 'btn', href: '#go-meals' }, 'Plan meals')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Brain dump'),
         h('form', { class: 'row', onsubmit: e => {
@@ -204,7 +206,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar(); paintPeople();
 }
 
 function paintDump() {
@@ -432,6 +434,7 @@ function agenda(date, editable) {
     editable && h('button', { class: 'ghost', 'aria-label': `Edit shift, ${jobName(s.jobId)}`, onclick: () => shiftForm(s) }, '✎')));
   for (const c of care.filter(x => x.due === date)) rows.push(h('li', {}, dot(CATS.pets[1]), h('span', { class: 'text' }, `${petName(c.petId)}: ${c.title}`)));
   for (const r of carReminders().filter(x => x.date === date)) rows.push(h('li', {}, dot(CATS.car[1]), h('span', { class: 'text' }, r.title)));
+  for (const x of peopleDates(date)) rows.push(h('li', {}, dot(CATS.people[1]), h('span', { class: 'text' }, x)));
   for (const b of billsOn(bills, date)) {
     const paid = (b.paid?.[date.slice(0, 7)] || 0) >= b.cents;
     rows.push(h('li', { class: paid ? 'done' : '' }, h('span', { 'aria-hidden': 'true' }, '💌'),
@@ -464,7 +467,7 @@ function paintCalendar() {
     return h('div', {}, h('h3', {}, short(d) + (d === today ? ' · today' : '')), h('ul', {}, agenda(d, true)));
   }));
   const cells = monthGrid(month).map(d => {
-    const colors = [...shiftsOn(d).map(() => CATS.work[1]), ...care.filter(c => c.due === d).map(() => CATS.pets[1]), ...carReminders().filter(r => r.date === d).map(() => CATS.car[1]), ...eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1])];
+    const colors = [...shiftsOn(d).map(() => CATS.work[1]), ...care.filter(c => c.due === d).map(() => CATS.pets[1]), ...carReminders().filter(r => r.date === d).map(() => CATS.car[1]), ...peopleDates(d).map(() => CATS.people[1]), ...eventsOn(events, d).map(e => CATS[e.cat]?.[1] || CATS.other[1])];
     const due = billsOn(bills, d).length, pay = isPayday(d);
     return h('button', { class: 'day' + (d.slice(0, 7) === month ? '' : ' out') + (d === today ? ' today' : ''), 'data-date': d, 'aria-pressed': String(d === calDay),
       'aria-label': `${formatKey(d)}: ${colors.length} events, ${due} bills${pay ? ', payday' : ''}`, onclick: () => { calDay = d; paintCalendar(); } },
@@ -908,7 +911,7 @@ function petForm(pet) {
   const notes = h('textarea', { rows: 3, maxlength: 1000 }, pet?.notes || '');
   let photo = pet?.photo || '';
   const file = h('input', { type: 'file', accept: 'image/*', onchange: async e => {
-    try { photo = await smallPhoto(e.target.files[0]); } catch { toast('That photo would not open. Try a JPG or PNG.'); e.target.value = ''; }
+    try { photo = await smallPhoto(e.target.files[0]); } catch { e.target.value = ''; e.target.setCustomValidity('That photo would not open. Try a JPG or PNG.'); e.target.reportValidity(); e.target.setCustomValidity(''); }
   } });
   dialogForm(pet ? 'Edit pet' : 'New pet', () => {
     const data = { name: name.value.trim(), type: type.value.trim(), born: born.value, vet: vet.value.trim(), vetPhone: phone.value.trim(), food: food.value.trim(), notes: notes.value.trim(), photo };
@@ -1165,6 +1168,89 @@ function paintGuard() {
   }) : [h('li', { class: 'empty' }, 'No notes yet.')]));
 }
 
+/* ---------- people ---------- */
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const pad = n => String(n).padStart(2, '0');
+// The date a birthday or anniversary falls in a given year. Feb 29 is kept on Feb 28 in other years.
+const inYear = (year, month, day) => dueDate(`${year}-${pad(month)}`, day);
+function nextTime(month, day) {
+  const today = toKey(), year = Number(today.slice(0, 4));
+  const date = inYear(year, month, day) >= today ? inYear(year, month, day) : inYear(year + 1, month, day);
+  return { date, days: dayNumber(date) - dayNumber(today) };
+}
+const turning = (p, date) => p.by && Number(date.slice(0, 4)) > p.by ? Number(date.slice(0, 4)) - p.by : 0;
+function peopleDates(date) {
+  const out = [], year = date.slice(0, 4);
+  for (const p of people) {
+    if (p.bm && inYear(year, p.bm, p.bd) === date) out.push(`🎂 ${p.name}’s birthday` + (turning(p, date) ? ` (${turning(p, date)})` : ''));
+    if (p.anniv && date >= p.anniv && inYear(year, Number(p.anniv.slice(5, 7)), Number(p.anniv.slice(8))) === date) out.push(`💞 Anniversary with ${p.name}`);
+  }
+  return out;
+}
+
+function personForm(person) {
+  const text = (v, max, extra = {}) => h('input', { value: v || '', maxlength: max, ...extra });
+  const name = text(person?.name, 60, { required: true }), relation = text(person?.relation, 40, { placeholder: 'Sister, friend, partner…' });
+  const phone = text(person?.phone, 30, { type: 'tel' });
+  const month = select(String(person?.bm || ''), [['', 'Month'], ...MONTHS.map((m, i) => [String(i + 1), m])]);
+  const day = h('input', { type: 'number', min: '1', max: '31', inputmode: 'numeric', value: person?.bd || '', oninput: e => e.target.setCustomValidity('') });
+  month.addEventListener('change', () => day.setCustomValidity(''));
+  const year = h('input', { type: 'number', min: '1900', max: toKey().slice(0, 4), inputmode: 'numeric', value: person?.by || '' });
+  const anniv = h('input', { type: 'date', value: person?.anniv || '' });
+  const budget = h('input', { type: 'number', min: '0', step: '0.01', inputmode: 'decimal', value: person?.budget ? person.budget / 100 : '' });
+  const notes = h('textarea', { rows: 4, maxlength: 2000, placeholder: 'Sizes, favorites, things they mentioned wanting' }, person?.notes || '');
+  dialogForm(person ? 'Edit person' : 'New person', () => {
+    const bm = Number(month.value), bd = Number(day.value);
+    if (!name.value.trim()) return false;
+    if ((bm || bd) && !(bm && bd >= 1 && bd <= new Date(Date.UTC(2000, bm, 0)).getUTCDate())) { day.setCustomValidity('Check the birthday month and day.'); day.reportValidity(); return false; }
+    const data = { name: name.value.trim(), relation: relation.value.trim(), phone: phone.value.trim(), bm, bd: bm ? bd : 0, by: bm ? Number(year.value) || 0 : 0,
+      anniv: anniv.value, budget: toCents(budget.value) || 0, notes: notes.value.trim(), gifts: person?.gifts || [] };
+    person ? store.put('people', person.id, data) : store.add('people', data);
+  }, field('Name', name), field('Relationship', relation), field('Phone', phone), field('Birthday month', month), field('Birthday day', day),
+    field('Birth year (optional)', year), field('Anniversary (optional)', anniv), field('Gift budget (optional)', budget), field('Notes', notes));
+}
+
+function personCard(p) {
+  const gifts = p.gifts || [], save = next => store.update('people', p.id, { gifts: next });
+  const idea = h('input', { placeholder: 'Gift idea', 'aria-label': 'Gift idea for ' + p.name, maxlength: 100, autocomplete: 'off' });
+  const next = p.bm ? nextTime(p.bm, p.bd) : null;
+  return card(null, h('h2', {}, p.name), h('p', { class: 'soft' }, p.relation),
+    next && h('p', {}, `🎂 ${MONTHS[p.bm - 1]} ${p.bd} · ${next.days === 0 ? 'today!' : `in ${next.days} day${next.days === 1 ? '' : 's'}`}`),
+    p.anniv && h('p', {}, `💞 ${formatKey(p.anniv, { month: 'long', day: 'numeric' })}`),
+    p.phone && h('p', {}, h('a', { href: 'tel:' + p.phone.replace(/[^\d+]/g, '') }, p.phone)),
+    p.notes && h('p', { class: 'notes' }, p.notes),
+    h('h3', {}, 'Gift ideas' + (p.budget ? ` · budget ${money(p.budget)}` : '')),
+    h('ul', {}, gifts.length ? gifts.map((g, i) => h('li', { class: g.got ? 'done' : '' },
+      h('input', { type: 'checkbox', checked: g.got, 'aria-label': `Got ${g.text} for ${p.name}`, onchange: e => save(gifts.map((x, j) => j === i ? { ...x, got: e.target.checked } : x)) }),
+      h('span', { class: 'text' }, g.text),
+      h('button', { class: 'ghost', 'aria-label': `Remove ${g.text} for ${p.name}`, onclick: () => { save(gifts.filter((_, j) => j !== i)); toast('Removed.', 'Undo', () => save(gifts)); } }, '✕'))) : h('li', { class: 'empty' }, 'No ideas yet.')),
+    h('form', { class: 'row', onsubmit: e => { e.preventDefault(); const v = idea.value.trim(); if (v) { idea.value = ''; save([...gifts, { text: v, got: false }]); } } }, idea, h('button', { type: 'submit', 'aria-label': 'Add gift idea for ' + p.name }, 'Add')),
+    h('div', { class: 'row petactions' }, h('button', { class: 'ghost', 'aria-label': 'Edit ' + p.name, onclick: () => personForm(p) }, 'Edit'),
+      h('button', { class: 'ghost', 'aria-label': 'Delete ' + p.name, onclick: () => confirmBox(`Delete ${p.name} and their gift ideas?`, 'Delete', () => store.remove('people', p.id)) }, 'Delete')));
+}
+
+function peoplePage(main) {
+  main.append(h('h1', {}, 'People'), h('button', { onclick: () => personForm() }, '+ Add a person'), h('div', { class: 'grid', id: 'peoplecards' }));
+  paintPeople();
+}
+
+function paintPeople() {
+  const home = document.getElementById('homepeople');
+  if (home) {
+    const soon = people.flatMap(p => [p.bm && { ...nextTime(p.bm, p.bd), label: `🎂 ${p.name}’s birthday` },
+      p.anniv && { ...nextTime(Number(p.anniv.slice(5, 7)), Number(p.anniv.slice(8))), label: `💞 Anniversary with ${p.name}` }]).filter(x => x && x.days <= 7).sort((a, b) => a.days - b.days);
+    home.replaceChildren(...(soon.length ? soon.map(x => h('li', {}, h('span', { class: 'text' }, x.label, h('br'),
+      h('span', { class: 'fine' }, x.days === 0 ? 'Today' : x.days === 1 ? 'Tomorrow' : `${short(x.date)} · in ${x.days} days`)))) : [h('li', { class: 'empty' }, 'Nothing in the next 7 days.')]));
+  }
+  const box = document.getElementById('peoplecards');
+  if (!box) return;
+  // Keep a half-typed gift idea when something else repaints the page.
+  const typing = document.activeElement, label = typing?.getAttribute('aria-label') || '', draft = label.startsWith('Gift idea for ') ? typing.value : null;
+  const when = p => p.bm ? nextTime(p.bm, p.bd).days : 999;
+  box.replaceChildren(...(people.length ? [...people].sort((a, b) => when(a) - when(b) || a.name.localeCompare(b.name)).map(personCard) : [h('p', { class: 'empty' }, 'No one added yet.')]));
+  if (draft !== null) { const el = [...box.querySelectorAll('input')].find(i => i.getAttribute('aria-label') === label); if (el) { el.value = draft; el.focus(); } }
+}
+
 /* ---------- settings ---------- */
 export function cleanBackup(json) {
   if (json?.app !== 'life-edit' || !json.data) throw new Error('That is not a Life Edit backup.');
@@ -1215,13 +1301,20 @@ export function cleanBackup(json) {
     .map(x => ({ id: x.id, name: str(x.name, 80), done: !!x.done, created: Number(x.created) || 0 }));
   const guardnotes = (json.data.guardnotes || []).filter(n => ok(n) && typeof n.title === 'string' && NOTE_KINDS.includes(n.kind) && day(n.date))
     .map(n => ({ id: n.id, kind: n.kind, title: str(n.title, 80), text: str(n.text, 4000), date: n.date }));
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : 0;
+  const people = (json.data.people || []).filter(x => ok(x) && typeof x.name === 'string').map(x => {
+    const bm = int(x.bm, 1, 12), bd = bm ? int(x.bd, 1, 31) : 0;
+    return { id: x.id, name: str(x.name, 60), relation: str(x.relation, 40), phone: str(x.phone, 30), bm: bd ? bm : 0, bd, by: bd ? int(x.by, 1900, 2200) : 0,
+      anniv: day(x.anniv) ? x.anniv : '', budget: count(x.budget), notes: str(x.notes, 2000),
+      gifts: (Array.isArray(x.gifts) ? x.gifts : []).slice(0, 200).map(g => ({ text: str(g?.text, 100), got: !!g?.got })).filter(g => g.text) };
+  });
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (p.car && typeof p.car === 'object') profile.car = Object.fromEntries([...CAR_TEXT.map(([k, , n]) => [k, str(p.car[k], n)]), ...RENEW.map(([k]) => [k, day(p.car[k]) ? p.car[k] : ''])]);
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes, people };
 }
 
 function settingsPage(main) {
@@ -1239,7 +1332,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes', 'people']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -1309,12 +1402,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; people = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'people') { people = items; paintPeople(); paintCalendar(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
     }));
   });
   addEventListener('hashchange', () => { if (user && profile?.onboarded) { refresh(true); scrollTo(0, 0); } });

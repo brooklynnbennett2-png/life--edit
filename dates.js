@@ -168,3 +168,83 @@ export function parseCapture(input, today) {
   }
   return { kind: 'note', title: input.trim() };
 }
+
+// Paycheck budget. Pay periods are 14 days starting on a payday. Money is whole cents.
+export function periodStart(anchor, date) {
+  const next = nextPayday(anchor, date);
+  return next && (next.days ? addDays(next.date, -14) : next.date);
+}
+// Every bill-month falling due between two dates, paid or not.
+export function billsDue(bills, from, to) {
+  const out = [];
+  for (const b of bills)
+    for (let month = b.start; dueDate(month, b.day) <= to; month = addMonths(month, 1)) {
+      const date = dueDate(month, b.day);
+      if (date >= from) out.push({ key: `${b.id}|${month}`, bill: b, month, date });
+    }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+// What one paycheck is holding for bills: whatever was typed, otherwise the rest of each bill due in it.
+export function holdsFor(start, paychecks, bills) {
+  const doc = paychecks.find(p => p.id === start), typed = doc?.hold || {}, elsewhere = {};
+  for (const p of paychecks) if (p.id !== start) for (const [k, c] of Object.entries(p.hold || {})) elsewhere[k] = (elsewhere[k] || 0) + c;
+  const out = { ...typed };
+  for (const r of billsDue(bills, start, addDays(start, 13)))
+    if (!(r.key in out)) out[r.key] = Math.max(0, r.bill.cents - (elsewhere[r.key] || 0));
+  return out;
+}
+export function budget(start, { paychecks, bills, spending, gas }) {
+  const ids = new Set(bills.map(b => b.id));
+  const out = [...spending, ...gas.filter(g => g.cents).map(g => ({ date: g.date, cents: g.cents, category: 'Gas' }))];
+  const within = (from, list) => list.filter(x => x.date >= from && x.date <= addDays(from, 13));
+  const total = list => list.reduce((n, x) => n + x.cents, 0);
+  const parts = from => {
+    const doc = paychecks.find(p => p.id === from), here = within(from, out);
+    const holds = doc ? Object.entries(holdsFor(from, paychecks, bills)).filter(([k]) => ids.has(k.split('|')[0])) : [];
+    return { doc, here, holds, pay: doc?.pay || 0, extra: doc?.start || 0, moneyIn: total(here.filter(x => x.kind === 'in')),
+      held: holds.reduce((n, [, c]) => n + c, 0), spent: total(here.filter(x => x.kind !== 'in')) };
+  };
+  // Whatever was not spent rolls forward, starting with the first paycheck entered.
+  let carry = 0;
+  const first = paychecks.map(p => p.id).sort()[0];
+  for (let from = first; from && from < start; from = addDays(from, 14)) {
+    const p = parts(from);
+    carry += p.pay + p.extra + p.moneyIn - p.held - p.spent;
+  }
+  const p = parts(start);
+  const earlier = paychecks.filter(x => x.id <= start).sort((a, b) => b.id.localeCompare(a.id)).find(x => x.plan);
+  const plan = { Gas: 0, Groceries: 0, Pets: 0, Personal: 0, Savings: 0, 'Debt payments': 0, ...earlier?.plan };
+  const used = {};
+  for (const x of p.here) if (x.kind !== 'in') used[x.category] = (used[x.category] || 0) + x.cents;
+  const lines = Object.entries(plan).map(([name, planned]) => ({ name, planned, spent: used[name] || 0 }));
+  const loose = Object.entries(used).filter(([name]) => !(name in plan)).reduce((n, [, c]) => n + c, 0);
+  const available = carry + p.extra + p.pay + p.moneyIn;
+  const planned = lines.reduce((n, l) => n + l.planned, 0);
+  const safe = available - p.held - lines.reduce((n, l) => n + Math.max(l.planned, l.spent), 0) - loose;
+  return { ...p, carry, plan, lines, loose, available, planned, safe, entered: !!p.doc };
+}
+// Month-by-month payoff estimate. Returns null if the payment never gets ahead of the interest.
+export function payoff(balance, apr, payment) {
+  let months = 0, interest = 0;
+  while (balance > 0) {
+    const add = Math.round(balance * apr / 1200);
+    if (payment <= add || months >= 600) return null;
+    interest += add; balance += add - payment; months++;
+  }
+  return { months, interest };
+}
+// Snowball (smallest balance first) or avalanche (highest rate first). Finished minimums roll to the next debt.
+export function strategy(debts, kind) {
+  const list = debts.filter(d => d.balance > 0).map(d => ({ ...d }));
+  const pool = list.reduce((n, d) => n + d.min + d.extra, 0);
+  list.sort(kind === 'snowball' ? (a, b) => a.balance - b.balance : (a, b) => b.apr - a.apr || a.balance - b.balance);
+  let months = 0, interest = 0;
+  while (list.some(d => d.balance > 0)) {
+    if (++months > 600) return null;
+    let money = pool;
+    for (const d of list) if (d.balance > 0) { const add = Math.round(d.balance * d.apr / 1200); d.balance += add; interest += add; }
+    for (const d of list) { const pay = Math.min(d.min, d.balance, money); d.balance -= pay; money -= pay; }
+    for (const d of list) { const pay = Math.min(d.balance, money); d.balance -= pay; money -= pay; }
+  }
+  return { months, interest, first: list[0]?.name };
+}

@@ -1,6 +1,6 @@
 import { firebaseConfig } from './config.js';
 import { createLocalStore, COLLECTIONS } from './store.js';
-import { parseCapture, toKey, dayNumber, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
+import { periodStart, billsDue, holdsFor, budget, payoff, strategy, parseCapture, toKey, dayNumber, nextPayday, formatKey, greeting, season, addDays, addMonths, dueDate, billRows, money, todayTasks, eventsOn, billsOn, monthGrid, weekday, shiftMinutes, estimatePay } from './dates.js';
 
 // [id, label, icon, phase, what is coming]
 const SECTIONS = [
@@ -26,7 +26,7 @@ const TABS = ['home', 'calendar', 'tasks', 'money'];
 const ACCENTS = { rose: '#D5AAB5', lavender: '#C5B6D8', sage: '#B4C2A8', taupe: '#B6A18F' };
 const MOTIFS = { spring: '🌷', summer: '🌼', autumn: '🍂', winter: '❄️', none: '✿' };
 
-let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], people = [], goals = [], wins = [], resets = [], notes = [], captures = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
+let store, user, profile, braindump = [], bills = [], tasks = [], events = [], jobs = [], shifts = [], pets = [], care = [], carlog = [], gas = [], packing = [], guardnotes = [], people = [], goals = [], wins = [], resets = [], notes = [], captures = [], paychecks = [], spending = [], savings = [], debts = [], wants = [], chores = [], supplies = [], checkins = [], meals = [], groceries = [], favorites = [], mealWeek = '', period = null, calDay = '', calView = 'month', unsubs = [], lastDay = toKey();
 const root = document.getElementById('app');
 
 function h(tag, attrs = {}, ...kids) {
@@ -198,6 +198,7 @@ function homePage(main) {
         ? [h('p', { class: 'count' }, pay.days === 0 ? 'Today!' : `${pay.days} day${pay.days === 1 ? '' : 's'}`),
           h('p', { class: 'soft' }, formatKey(pay.date) + ' · every two weeks')]
         : [h('p', {}, 'Add a payday to start the countdown.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday')]),
+      card('Safe to spend', h('div', { id: 'homesafe' })),
       card('Bills in the next 2 weeks', h('ul', { id: 'homebills' }), h('a', { class: 'btn', href: '#go-money' }, 'All bills')),
       card('Chores due', h('ul', { id: 'homechores' }), h('a', { class: 'btn', href: '#go-house' }, 'Household')),
       card('Pet care due', h('ul', { id: 'homecare' }), h('a', { class: 'btn', href: '#go-pets' }, 'Pets')),
@@ -211,7 +212,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar(); paintPeople(); paintGoals();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar(); paintPeople(); paintGoals(); paintBudget();
 }
 
 function paintDump() {
@@ -256,8 +257,16 @@ function moneyPage(main) {
     h('section', { class: 'card wide' }, h('h2', {}, 'Coming up'),
       h('button', { onclick: () => billForm() }, '+ Add a bill'), h('div', { id: 'billgroups' })),
     card('All my bills', h('p', { id: 'billtotal', class: 'soft' }), h('ul', { id: 'allbills' })),
-    card('Still to come', h('p', {}, 'Paycheck budget, safe-to-spend, savings, debts, your car loan and lessons arrive in Phase 3.'))));
-  paintBills();
+    h('section', { class: 'card wide' }, h('h2', {}, 'Spending log'), h('div', { class: 'row' }, h('button', { onclick: () => spendForm() }, '+ Spending'), h('button', { class: 'ghost', onclick: () => spendForm(null, 'in') }, '+ Money in')),
+      h('p', { class: 'fine' }, 'Gas you log on My Kicks counts here automatically. Bills are already counted, so don’t add them again.'), h('ul', { id: 'spendlist' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Waiting room'), h('p', { class: 'soft' }, 'Things you want, parked until the timing is right. Not a no, just not yet.'),
+      h('button', { onclick: () => wantForm() }, '+ Add something'), h('div', { id: 'wantlist' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Savings goals'), h('button', { onclick: () => savingForm() }, '+ Add a goal'), h('div', { id: 'savinglist' })),
+    h('section', { class: 'card wide' }, h('h2', {}, 'Debts and car loan'), h('div', { class: 'row' }, h('button', { onclick: () => debtForm(null, true) }, '+ Car loan'), h('button', { class: 'ghost', onclick: () => debtForm() }, '+ Other debt')),
+      h('div', { id: 'debtlist' }), h('p', { class: 'fine' }, 'Payoff dates and interest are estimates for learning, not financial advice. Your lender’s statement is the official number.'))));
+  const main_ = main.querySelector('.grid');
+  main_.prepend(h('section', { class: 'card wide' }, h('h2', {}, 'This paycheck'), h('div', { id: 'budget' })));
+  paintBills(); paintBudget(); paintSavings(); paintDebts(); paintWants();
 }
 
 function billForm(bill) {
@@ -337,6 +346,255 @@ function paintBills() {
         store.remove('bills', id); toast('Bill deleted.', 'Undo', () => store.put('bills', id, data));
       }) }, '✕'));
   }) : [empty('Nothing here yet.')]));
+}
+
+/* ---------- paycheck budget ---------- */
+let viewPeriod = '';
+const budgetData = () => ({ paychecks, bills, spending, gas });
+const currentPeriod = () => periodStart(profile?.payAnchor, toKey());
+const signed = cents => (cents < 0 ? '−' : '') + money(Math.abs(cents));
+function savePeriod(start, patch) {
+  const { id, ...doc } = paychecks.find(p => p.id === start) || {};
+  store.put('paychecks', start, { pay: 0, start: 0, hold: {}, ...doc, plan: budget(start, budgetData()).plan, ...patch });
+}
+const dollars = (value, extra = {}) => h('input', { type: 'number', min: '0', max: '1000000', step: '0.01', inputmode: 'decimal', value: value ? (value / 100).toFixed(2) : '', ...extra });
+
+function payForm(start) {
+  const doc = paychecks.find(p => p.id === start), pay = dollars(doc?.pay, { required: true });
+  const first = !paychecks.some(p => p.id < start), extra = dollars(doc?.start);
+  dialogForm('Paycheck of ' + short(start), () => savePeriod(start, { pay: toCents(pay.value), start: first ? toCents(extra.value) : 0 }),
+    field('Take-home pay ($)', pay), first && field('Money already in your account that you can use ($, optional)', extra));
+}
+function planForm(start, name, planned) {
+  const amount = dollars(planned);
+  dialogForm(name + ' for this paycheck', () => savePeriod(start, { plan: { ...budget(start, budgetData()).plan, [name]: toCents(amount.value) } }), field('Amount ($)', amount));
+}
+function categoryForm(start) {
+  const name = h('input', { required: true, maxlength: 30 }), amount = dollars(0);
+  dialogForm('New category', () => {
+    const label = name.value.trim();
+    if (!label) return false;
+    savePeriod(start, { plan: { ...budget(start, budgetData()).plan, [label]: toCents(amount.value) } });
+  }, field('Name', name), field('Amount ($)', amount));
+}
+function holdForm(start, key, label, amount) {
+  const input = dollars(amount);
+  dialogForm('Set aside for ' + label, () => savePeriod(start, { hold: { ...paychecks.find(p => p.id === start)?.hold, [key]: toCents(input.value) } }), field('Amount from this paycheck ($)', input));
+}
+// Add part of an unpaid bill from another period, such as rent split over several paychecks.
+function laterForm(start) {
+  const held = {};
+  for (const p of paychecks) for (const [k, c] of Object.entries(p.id === start ? {} : holdsFor(p.id, paychecks, bills))) held[k] = (held[k] || 0) + c;
+  const mine = holdsFor(start, paychecks, bills);
+  const open = billsDue(bills, addDays(start, -62), addDays(start, 45)).map(r => ({ ...r, need: r.bill.cents - (held[r.key] || 0) - (r.bill.paid?.[r.month] || 0) })).filter(r => r.need > 0 && !(r.key in mine));
+  if (!open.length) return toast('Every nearby bill is already covered.');
+  const label = r => `${r.bill.name} due ${short(r.date)} (${money(r.need)} not covered)`;
+  const pick = select(open[0].key, open.map(r => [r.key, label(r)])), amount = dollars(0, { required: true });
+  dialogForm('Set money aside', () => savePeriod(start, { hold: { ...paychecks.find(p => p.id === start)?.hold, [pick.value]: toCents(amount.value) } }),
+    field('Which bill', pick), field('Amount from this paycheck ($)', amount));
+}
+function spendForm(entry, kind) {
+  const type = entry?.kind || kind || 'out', start = currentPeriod();
+  const names = Object.keys(budget(start || toKey(), budgetData()).plan);
+  const amount = dollars(entry?.cents, { required: true, min: '0.01' });
+  const category = select(entry?.category || (names.includes('Groceries') ? 'Groceries' : 'Other'), [...new Set([...names, 'Other', ...(entry?.category ? [entry.category] : [])])].map(x => [x, x]));
+  const date = h('input', { type: 'date', required: true, value: entry?.date || toKey() });
+  const note = h('input', { value: entry?.note || '', maxlength: 80 });
+  dialogForm(type === 'in' ? 'Money in' : entry ? 'Edit spending' : 'New spending', () => {
+    const data = { kind: type, cents: toCents(amount.value), category: type === 'in' ? '' : category.value, date: date.value, note: note.value.trim() };
+    if (!data.cents || !data.date) return false;
+    entry ? store.put('spending', entry.id, data) : store.add('spending', data);
+  }, field('Amount ($)', amount), type !== 'in' && field('Category', category), field('Date', date), field(type === 'in' ? 'From (refund, gift, extra shift…)' : 'Note (optional)', note));
+}
+
+function paintBudget() {
+  paintWants();
+  const now = currentPeriod(), home = document.getElementById('homesafe'), box = document.getElementById('budget');
+  if (home) {
+    const b = now && budget(now, budgetData()), days = now ? dayNumber(addDays(now, 13)) - dayNumber(toKey()) + 1 : 0;
+    home.replaceChildren(...(!now ? [h('p', {}, 'Add a payday in Settings.')] : !b.entered || !b.pay && !b.available
+      ? [h('p', {}, 'Enter this paycheck to see what’s safe to spend.'), h('a', { class: 'btn', href: '#go-money' }, 'Enter paycheck')]
+      : [h('p', { class: 'count' }, signed(b.safe)), h('p', { class: 'soft' }, b.safe >= 0 ? `About ${money(Math.floor(b.safe / days))} a day for ${days} day${days === 1 ? '' : 's'}.` : 'This paycheck is stretched. Check the plan.'),
+        h('div', { class: 'row' }, h('button', { onclick: () => spendForm() }, '+ Spending'), h('a', { class: 'btn', href: '#go-money' }, 'Budget'))]));
+  }
+  const list = document.getElementById('spendlist');
+  if (list) {
+    const entries = [...spending, ...gas.filter(g => g.cents).map(g => ({ ...g, fromCar: true, category: 'Gas', note: 'From My Kicks' }))].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
+    list.replaceChildren(...(entries.length ? entries.map(e => {
+      const { id, ...data } = e, label = e.kind === 'in' ? e.note || 'Money in' : e.category + (e.note ? ' · ' + e.note : '');
+      return h('li', {}, h('span', { class: 'text' }, label, h('br'), h('span', { class: 'fine' }, short(e.date))), h('span', {}, (e.kind === 'in' ? '+' : '') + money(e.cents)),
+        !e.fromCar && h('button', { class: 'ghost', 'aria-label': 'Edit ' + label, onclick: () => spendForm(e) }, '✎'),
+        !e.fromCar && h('button', { class: 'ghost', 'aria-label': 'Delete ' + label, onclick: () => { store.remove('spending', id); toast('Deleted.', 'Undo', () => store.put('spending', id, data)); } }, '✕'));
+    }) : [h('li', { class: 'empty' }, 'Nothing logged yet.')]));
+  }
+  if (!box) return;
+  if (!now) return box.replaceChildren(h('p', {}, 'Add a payday in Settings to start your budget.'), h('a', { class: 'btn', href: '#go-settings' }, 'Set my payday'));
+  const start = viewPeriod ? periodStart(profile.payAnchor, viewPeriod) : now, end = addDays(start, 13), b = budget(start, budgetData());
+  const move = n => { viewPeriod = addDays(start, 14 * n); if (viewPeriod === now) viewPeriod = ''; paintBudget(); };
+  const row = (label, cents, extra) => h('li', {}, h('span', { class: 'text' }, label), h('span', {}, signed(cents)), extra);
+  const edit = (label, run) => h('button', { class: 'ghost', 'aria-label': label, onclick: run }, '✎');
+  const byKey = Object.fromEntries(billsDue(bills, addDays(start, -400), addDays(start, 400)).map(r => [r.key, r]));
+  const holds = (b.entered ? b.holds : Object.entries(holdsFor(start, paychecks, bills))).filter(([k]) => byKey[k]).sort((x, y) => byKey[x[0]].date.localeCompare(byKey[y[0]].date));
+  box.replaceChildren(
+    h('div', { class: 'calbar title' }, h('button', { class: 'ghost', 'aria-label': 'Earlier paycheck', onclick: () => move(-1) }, '‹'),
+      h('h3', {}, `${short(start)} to ${short(end)}`), h('button', { class: 'ghost', 'aria-label': 'Later paycheck', onclick: () => move(1) }, '›')),
+    h('button', { onclick: () => payForm(start) }, b.pay ? 'Edit paycheck' : 'Enter take-home pay'),
+    b.entered && h('div', { class: 'safe' }, h('p', { class: 'soft' }, 'Safe to spend'), h('p', { class: 'count' }, signed(b.safe)),
+      b.safe < 0 && h('p', { class: 'fine' }, 'The plan is more than the money. Lower an amount or move part of a bill.')),
+    h('ul', {}, row('Paycheck', b.pay), b.carry !== 0 && row('Left from before', b.carry), b.extra > 0 && row('Already in account', b.extra), b.moneyIn > 0 && row('Other money in', b.moneyIn)),
+    h('h3', {}, 'Held for bills'),
+    h('ul', {}, holds.length ? holds.map(([key, cents]) => {
+      const r = byKey[key], paid = (r.bill.paid?.[r.month] || 0) >= r.bill.cents;
+      return row(`${r.bill.name} · ${short(r.date)}` + (paid ? ' · paid' : cents < r.bill.cents ? ` · part of ${money(r.bill.cents)}` : ''), cents, edit('Change amount for ' + r.bill.name, () => holdForm(start, key, r.bill.name, cents)));
+    }) : h('li', { class: 'empty' }, 'No bills in this paycheck.')),
+    h('button', { class: 'ghost', onclick: () => laterForm(start) }, '+ Set aside for another bill'),
+    h('h3', {}, 'My plan'),
+    h('ul', {}, b.lines.map(l => h('li', {}, h('span', { class: 'text' }, l.name, h('br'), h('span', { class: 'fine' }, l.spent > l.planned ? (l.planned ? `${money(l.spent - l.planned)} over, that’s okay` : `${money(l.spent)} used`) : l.planned ? `${money(l.planned - l.spent)} left` + (l.spent ? ` · ${money(l.spent)} used` : '') : 'Not set')),
+      h('span', {}, money(l.planned)), edit('Change ' + l.name, () => planForm(start, l.name, l.planned)))), b.loose > 0 && row('Spent outside the plan', b.loose)),
+    h('button', { class: 'ghost', onclick: () => categoryForm(start) }, '+ New category'));
+}
+
+/* ---------- waiting room ---------- */
+const WAITS = [['0', 'No waiting time'], ['2', 'Sleep on it (2 days)'], ['14', 'Until about next payday (2 weeks)'], ['30', '30 days']];
+const webLink = v => /^https?:\/\/\S+$/i.test(v || '') ? v : '';
+
+function wantForm(want) {
+  const name = h('input', { value: want?.name || '', required: true, maxlength: 80 }), price = dollars(want?.cents, { required: true, min: '0.01' });
+  const kind = select(want?.need ? 'need' : 'want', [['want', 'Want'], ['need', 'Need soon']]);
+  const wait = select(String(want?.wait ?? 14), WAITS);
+  const link = h('input', { type: 'url', value: want?.link || '', maxlength: 500, placeholder: 'https://…' });
+  const note = h('input', { value: want?.note || '', maxlength: 200 });
+  dialogForm(want ? 'Edit' : 'Add to the waiting room', () => {
+    const data = { name: name.value.trim(), cents: toCents(price.value), need: kind.value === 'need', wait: Number(wait.value), link: webLink(link.value.trim()), note: note.value.trim(),
+      added: want?.added || toKey(), status: want?.status || '', closed: want?.closed || '' };
+    if (!data.name || !data.cents) return false;
+    want ? store.put('wants', want.id, data) : store.add('wants', data);
+  }, field('What is it?', name), field('About how much ($)', price), field('Want or need', kind), field('Wait at least', wait), field('Link (optional)', link), field('Why you want it (optional)', note));
+}
+
+function buyWant(w) {
+  const amount = dollars(w.cents, { required: true, min: '0.01' });
+  const names = Object.keys(budget(currentPeriod() || toKey(), budgetData()).plan);
+  const category = select(names.includes('Personal') ? 'Personal' : 'Other', [...new Set([...names.filter(n => n !== 'Savings'), 'Other'])].map(x => [x, x]));
+  const log = h('input', { type: 'checkbox', checked: true });
+  dialogForm('Bought ' + w.name, () => {
+    const cents = toCents(amount.value);
+    if (!cents) return false;
+    if (log.checked) store.add('spending', { kind: 'out', cents, category: category.value, date: toKey(), note: w.name.slice(0, 80) });
+    store.update('wants', w.id, { status: 'bought', closed: toKey() });
+  }, field('What you paid ($)', amount), field('Category', category), h('label', { class: 'check' }, log, 'Take it from this paycheck'));
+}
+
+function paintWants() {
+  const box = document.getElementById('wantlist');
+  if (!box) return;
+  const now = currentPeriod(), b = now && budget(now, budgetData()), safe = b && b.pay ? b.safe : null;
+  const waiting = wants.filter(w => !w.status).sort((a, b) => b.need - a.need || a.added.localeCompare(b.added) || a.name.localeCompare(b.name));
+  const done = wants.filter(w => w.status).sort((a, b) => b.closed.localeCompare(a.closed));
+  const remove = w => h('button', { class: 'ghost', 'aria-label': 'Delete ' + w.name, onclick: () => { const { id, ...data } = w; store.remove('wants', id); toast('Deleted.', 'Undo', () => store.put('wants', id, data)); } }, '✕');
+  const skipped = done.filter(w => w.status === 'skipped').reduce((n, w) => n + w.cents, 0);
+  box.replaceChildren(...(waiting.length ? waiting.map(w => {
+    const ready = addDays(w.added, w.wait), left = dayNumber(ready) - dayNumber(toKey());
+    const status = left > 0 ? `Waiting until ${short(ready)}` : safe === null ? 'Wait is over. Enter your paycheck to see if it fits.'
+      : w.cents <= safe ? 'Wait is over, and it fits in safe to spend.' : `Not yet: ${money(w.cents - Math.max(0, safe))} more than safe to spend.`;
+    return h('div', { class: 'goalrow' }, h('h3', {}, w.name, w.need && h('span', { class: 'tag' }, 'need')), h('p', {}, `${money(w.cents)} · ${status}`),
+      w.note && h('p', { class: 'fine notes' }, w.note), webLink(w.link) && h('p', {}, h('a', { href: w.link, target: '_blank', rel: 'noopener noreferrer' }, 'See it ›')),
+      h('div', { class: 'row' }, h('button', { 'aria-label': 'Bought ' + w.name, onclick: () => buyWant(w) }, 'Bought it'),
+        !savings.some(g => g.name === w.name) && h('button', { class: 'ghost', 'aria-label': 'Save up for ' + w.name, onclick: () => { store.add('savings', { name: w.name, target: w.cents, date: '', entries: [] }); toast('Added to savings goals.'); paintWants(); } }, 'Save for it'),
+        h('button', { class: 'ghost', 'aria-label': 'Let go of ' + w.name, onclick: () => store.update('wants', w.id, { status: 'skipped', closed: toKey() }) }, 'Let it go'),
+        h('button', { class: 'ghost', 'aria-label': 'Edit ' + w.name, onclick: () => wantForm(w) }, '✎'), remove(w)));
+  }) : [h('p', { class: 'empty' }, 'Nothing waiting.')]),
+    ...(done.length ? [h('details', {}, h('summary', {}, `Bought or let go (${done.length})` + (skipped ? ` · ${money(skipped)} not spent 🎀` : '')),
+      h('ul', {}, done.map(w => h('li', {}, h('span', { class: 'text' }, `${w.name} · ${money(w.cents)}`, h('br'), h('span', { class: 'fine' }, `${w.status === 'bought' ? 'Bought' : 'Let go'} ${short(w.closed)}`)),
+        h('button', { class: 'ghost', 'aria-label': 'Move back ' + w.name, onclick: () => store.update('wants', w.id, { status: '', closed: '' }) }, 'Move back'), remove(w)))))] : []));
+}
+
+/* ---------- savings ---------- */
+const savedIn = g => g.entries.reduce((n, e) => n + e.cents, 0);
+function savingForm(goal) {
+  const name = h('input', { value: goal?.name || '', required: true, maxlength: 60 }), target = dollars(goal?.target, { required: true, min: '0.01' });
+  const date = h('input', { type: 'date', value: goal?.date || '' });
+  dialogForm(goal ? 'Edit savings goal' : 'New savings goal', () => {
+    const data = { name: name.value.trim(), target: toCents(target.value), date: date.value, entries: goal?.entries || [] };
+    if (!data.name || !data.target) return false;
+    goal ? store.put('savings', goal.id, data) : store.add('savings', data);
+  }, field('Saving for', name), field('Target ($)', target), field('By (optional)', date));
+}
+function moveForm(goal, sign) {
+  const amount = dollars(0, { required: true, min: '0.01' }), fromPay = h('input', { type: 'checkbox', checked: sign > 0 });
+  dialogForm((sign > 0 ? 'Add to ' : 'Take from ') + goal.name, () => {
+    const cents = toCents(amount.value);
+    if (!cents) return false;
+    if (sign < 0 && cents > savedIn(goal)) { amount.setCustomValidity('That is more than this goal holds.'); amount.reportValidity(); amount.addEventListener('input', () => amount.setCustomValidity(''), { once: true }); return false; }
+    store.update('savings', goal.id, { entries: [...goal.entries, { date: toKey(), cents: sign * cents }] });
+    if (fromPay.checked) store.add('spending', sign > 0 ? { kind: 'out', cents, category: 'Savings', date: toKey(), note: goal.name } : { kind: 'in', cents, category: '', date: toKey(), note: 'From ' + goal.name });
+  }, field('Amount ($)', amount), h('label', { class: 'check' }, fromPay, sign > 0 ? 'Take it from this paycheck' : 'Add it to this paycheck’s money'));
+}
+function paintSavings() {
+  const box = document.getElementById('savinglist');
+  if (!box) return;
+  box.replaceChildren(...(savings.length ? [...savings].sort((a, b) => a.name.localeCompare(b.name)).map(g => {
+    const saved = savedIn(g), left = Math.max(0, g.target - saved), checks = g.date > toKey() ? Math.max(1, Math.ceil((dayNumber(g.date) - dayNumber(toKey())) / 14)) : 0;
+    const { id, ...data } = g;
+    return h('div', { class: 'goalrow' }, h('h3', {}, g.name), h('progress', { max: g.target, value: Math.min(saved, g.target), 'aria-label': 'Saved toward ' + g.name }),
+      h('p', {}, `${money(saved)} of ${money(g.target)}`), h('p', { class: 'fine' }, !left ? '🎀 Goal reached!' : checks ? `About ${money(Math.ceil(left / checks))} per paycheck to make ${short(g.date)}.` : `${money(left)} to go.`),
+      h('div', { class: 'row' }, h('button', { 'aria-label': 'Add to ' + g.name, onclick: () => moveForm(g, 1) }, '+ Add'), h('button', { class: 'ghost', 'aria-label': 'Take from ' + g.name, onclick: () => moveForm(g, -1) }, 'Take out'),
+        h('button', { class: 'ghost', 'aria-label': 'Edit ' + g.name, onclick: () => savingForm(g) }, '✎'),
+        h('button', { class: 'ghost', 'aria-label': 'Delete ' + g.name, onclick: () => confirmBox(`Delete the ${g.name} goal and its history?`, 'Delete', () => { store.remove('savings', id); toast('Deleted.', 'Undo', () => store.put('savings', id, data)); }) }, '✕')));
+  }) : [h('p', { class: 'empty' }, 'No goals yet. A small emergency fund is a good first one.')]));
+}
+
+/* ---------- debts ---------- */
+const monthsFromNow = n => formatKey(addMonths(toKey().slice(0, 7), n) + '-01', { month: 'long', year: 'numeric' });
+function debtForm(debt, car) {
+  const isCar = debt?.car ?? !!car;
+  const name = h('input', { value: debt?.name || (isCar ? 'Nissan Kicks loan' : ''), required: true, maxlength: 60 });
+  const balance = dollars(debt?.balance, { required: true }), apr = h('input', { type: 'number', min: '0', max: '100', step: '0.01', inputmode: 'decimal', required: true, value: debt?.apr ?? '' });
+  const min = dollars(debt?.min, { required: true }), extra = dollars(debt?.extra);
+  const term = h('input', { type: 'number', min: '0', max: '600', inputmode: 'numeric', value: debt?.term || '' });
+  const day = h('input', { type: 'number', min: '1', max: '31', inputmode: 'numeric', value: debt?.day || '' });
+  dialogForm(debt ? 'Edit debt' : isCar ? 'Car loan' : 'New debt', () => {
+    const data = { name: name.value.trim(), car: isCar, balance: toCents(balance.value), apr: Number(apr.value), min: toCents(min.value), extra: toCents(extra.value), term: Number(term.value) || 0, day: Number(day.value) || 0, payments: debt?.payments || [] };
+    if (!data.name) return false;
+    debt ? store.put('debts', debt.id, data) : store.add('debts', data);
+  }, field('Name', name), field('Balance owed today ($)', balance), field('Interest rate (APR %)', apr), field(isCar ? 'Monthly payment ($)' : 'Minimum monthly payment ($)', min),
+    field('Extra I plan to pay each month ($, optional)', extra), isCar && field('Loan length in months (optional)', term), field('Payment day of the month (optional)', day));
+}
+function paymentForm(debt) {
+  const amount = dollars(debt.min + debt.extra, { required: true, min: '0.01' }), left = dollars(0);
+  const estimate = () => { left.value = (Math.max(0, debt.balance + Math.round(debt.balance * debt.apr / 1200) - toCents(amount.value)) / 100).toFixed(2); };
+  amount.addEventListener('input', estimate); estimate();
+  dialogForm('Log a payment', () => {
+    const cents = toCents(amount.value);
+    if (!cents) return false;
+    store.update('debts', debt.id, { balance: toCents(left.value), payments: [...debt.payments, { date: toKey(), cents, before: debt.balance }] });
+  }, field('Amount paid ($)', amount), field('Balance now (estimate; use your statement if you have it)', left),
+    h('p', { class: 'fine' }, 'This updates the loan only. Your budget already counts it if it’s one of your bills.'));
+}
+function paintDebts() {
+  const box = document.getElementById('debtlist');
+  if (!box) return;
+  const cards = [...debts].sort((a, b) => b.car - a.car || a.name.localeCompare(b.name)).map(d => {
+    const base = payoff(d.balance, d.apr, d.min), plus = d.extra ? payoff(d.balance, d.apr, d.min + d.extra) : null, last = d.payments.at(-1);
+    const { id, ...data } = d;
+    const line = (p, label) => p ? `${label}: paid off about ${monthsFromNow(p.months)} (${p.months} months), ${money(p.interest)} interest to go.` : `${label}: this doesn’t cover the interest.`;
+    return h('div', { class: 'goalrow' }, h('h3', {}, d.name), h('p', { class: 'count' }, money(d.balance)),
+      h('p', { class: 'soft' }, [`${d.apr}% APR`, money(d.min) + ' a month', d.day && 'due day ' + d.day, d.term && d.term + '-month loan'].filter(Boolean).join(' · ')),
+      d.balance > 0 ? [h('p', {}, line(base, 'Regular payment')), d.extra > 0 && h('p', {}, line(plus, `With ${money(d.extra)} extra`)),
+        base && plus && h('p', { class: 'cheer' }, `Extra saves about ${money(base.interest - plus.interest)} and ${base.months - plus.months} months.`)] : h('p', { class: 'cheer' }, '🎀 Paid off!'),
+      last && h('p', { class: 'fine' }, `${d.payments.length} payment${d.payments.length === 1 ? '' : 's'} logged · last ${money(last.cents)} on ${short(last.date)}`),
+      h('div', { class: 'row' }, h('button', { 'aria-label': 'Log payment for ' + d.name, onclick: () => paymentForm(d) }, 'Log payment'),
+        last && h('button', { class: 'ghost', 'aria-label': 'Undo last payment for ' + d.name, onclick: () => store.update('debts', id, { balance: last.before, payments: d.payments.slice(0, -1) }) }, 'Undo last'),
+        h('button', { class: 'ghost', 'aria-label': 'Edit ' + d.name, onclick: () => debtForm(d) }, '✎'),
+        h('button', { class: 'ghost', 'aria-label': 'Delete ' + d.name, onclick: () => confirmBox(`Delete ${d.name} and its history?`, 'Delete', () => { store.remove('debts', id); toast('Deleted.', 'Undo', () => store.put('debts', id, data)); }) }, '✕')));
+  });
+  const owing = debts.filter(d => d.balance > 0);
+  if (owing.length > 1) {
+    const line = (kind, title) => { const r = strategy(owing, kind); return h('p', {}, h('strong', {}, title + ': '), r ? `start with ${r.first}. Debt-free in about ${r.months} months, ${money(r.interest)} interest.` : 'payments are too low to finish.'); };
+    cards.push(h('div', { class: 'goalrow' }, h('h3', {}, 'Two ways to pay off'), line('snowball', 'Snowball (smallest first)'), line('avalanche', 'Avalanche (highest rate first)'),
+      h('p', { class: 'fine' }, 'Both keep your total monthly amount the same. Snowball gives quicker wins; avalanche usually costs less.')));
+  }
+  box.replaceChildren(...(cards.length ? cards : [h('p', { class: 'empty' }, 'Nothing added yet.')]));
 }
 
 /* ---------- tasks ---------- */
@@ -1562,13 +1820,25 @@ export function cleanBackup(json) {
   const captures = (json.data.captures || []).filter(c => ok(c) && Object.hasOwn(KINDS, c.kind) && typeof c.text === 'string')
     .map(c => ({ id: c.id, text: str(c.text, 300), kind: c.kind, label: str(c.label, 3000), created: Number(c.created) || 0,
       items: (Array.isArray(c.items) ? c.items : []).filter(x => ['events', 'tasks', 'groceries', 'notes'].includes(x?.col) && ok(x)).map(x => ({ col: x.col, id: x.id })) }));
+  const cents = v => Number.isInteger(v) && v >= 0 && v <= 1e9 ? v : 0;
+  const map = m => Object.fromEntries(Object.entries(m && typeof m === 'object' ? m : {}).slice(0, 200).map(([k, v]) => [str(k, 140), cents(v)]));
+  const paychecks = (json.data.paychecks || []).filter(x => day(x.id)).map(x => ({ id: x.id, pay: cents(x.pay), start: cents(x.start), hold: map(x.hold), ...(x.plan ? { plan: map(x.plan) } : {}) }));
+  const spending = (json.data.spending || []).filter(x => ok(x) && day(x.date) && cents(x.cents))
+    .map(x => ({ id: x.id, kind: x.kind === 'in' ? 'in' : 'out', cents: x.cents, category: str(x.category, 30), date: x.date, note: str(x.note, 80) }));
+  const savings = (json.data.savings || []).filter(x => ok(x) && typeof x.name === 'string' && cents(x.target))
+    .map(x => ({ id: x.id, name: str(x.name, 60), target: x.target, date: day(x.date) ? x.date : '', entries: (Array.isArray(x.entries) ? x.entries : []).filter(e => day(e?.date) && Number.isInteger(e.cents)).map(e => ({ date: e.date, cents: e.cents })) }));
+  const debts = (json.data.debts || []).filter(x => ok(x) && typeof x.name === 'string')
+    .map(x => ({ id: x.id, name: str(x.name, 60), car: !!x.car, balance: cents(x.balance), apr: Number(x.apr) >= 0 && Number(x.apr) <= 100 ? Number(x.apr) : 0, min: cents(x.min), extra: cents(x.extra), term: cents(x.term), day: cents(x.day),
+      payments: (Array.isArray(x.payments) ? x.payments : []).filter(e => day(e?.date)).map(e => ({ date: e.date, cents: cents(e.cents), before: cents(e.before) })) }));
+  const wants = (json.data.wants || []).filter(x => ok(x) && typeof x.name === 'string' && cents(x.cents) && day(x.added))
+    .map(x => ({ id: x.id, name: str(x.name, 80), cents: x.cents, need: !!x.need, wait: [0, 2, 14, 30].includes(x.wait) ? x.wait : 0, link: webLink(str(x.link, 500)), note: str(x.note, 200), added: x.added, status: ['bought', 'skipped'].includes(x.status) ? x.status : '', closed: day(x.closed) ? x.closed : '' }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
   if (p.car && typeof p.car === 'object') profile.car = Object.fromEntries([...CAR_TEXT.map(([k, , n]) => [k, str(p.car[k], n)]), ...RENEW.map(([k]) => [k, day(p.car[k]) ? p.car[k] : ''])]);
   if (profile.hidden && !Array.isArray(profile.hidden)) delete profile.hidden;
   if (profile.customAccent && !/^#[0-9a-f]{6}$/i.test(profile.customAccent)) delete profile.customAccent;
-  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes, people, goals, wins, resets, notes, captures };
+  return { profile, braindump: items, bills, tasks, events, jobs, shifts, checkins, meals, groceries, favorites, chores, supplies, pets, care, carlog, gas, packing, guardnotes, people, goals, wins, resets, notes, captures, paychecks, spending, savings, debts, wants };
 }
 
 function settingsPage(main) {
@@ -1586,7 +1856,7 @@ function settingsPage(main) {
         data.jobs.forEach(({ id, ...j }) => store.put('jobs', id, j));
         data.shifts.forEach(({ id, ...x }) => store.put('shifts', id, x));
         data.checkins.forEach(({ id, ...c }) => store.put('checkins', id, c));
-        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes', 'people', 'goals', 'wins', 'resets', 'notes', 'captures']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
+        for (const c of ['meals', 'groceries', 'favorites', 'chores', 'supplies', 'pets', 'care', 'carlog', 'gas', 'packing', 'guardnotes', 'people', 'goals', 'wins', 'resets', 'notes', 'captures', 'paychecks', 'spending', 'savings', 'debts', 'wants']) data[c].forEach(({ id, ...x }) => store.put(c, id, x));
         data.bills.forEach(({ id, ...b }) => store.put('bills', id, b));
         if (Object.keys(data.profile).length) store.saveProfile(data.profile);
         toast('Backup restored.');
@@ -1656,12 +1926,12 @@ async function start() {
   }
   store.onStatus((s, m = '') => { if (status[0] === 'error' && s !== 'error' && s !== 'saving') return; status = [s, m]; paintStatus(); });
   store.onAuth(u => {
-    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; people = []; goals = []; wins = []; resets = []; notes = []; captures = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
+    unsubs.forEach(f => f()); unsubs = []; user = u; profile = undefined; braindump = []; bills = []; tasks = []; events = []; jobs = []; shifts = []; checkins = []; pets = []; care = []; carlog = []; gas = []; packing = []; guardnotes = []; people = []; goals = []; wins = []; resets = []; notes = []; captures = []; paychecks = []; spending = []; savings = []; debts = []; wants = []; chores = []; supplies = []; meals = []; groceries = []; favorites = []; period = null; drawn = '';
     if (!u) { applyTheme(); return authScreen(); }
     root.replaceChildren(h('main', { class: 'gate' }, h('p', {}, 'Opening your planner… (the first time needs internet)')));
     unsubs.push(store.subscribe('profile', p => { profile = p; refresh(); }));
     for (const c of COLLECTIONS) unsubs.push(store.subscribe(c, items => {
-      if (c === 'bills') { bills = items; paintBills(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'notes') { notes = items; paintNotes(); } else if (c === 'captures') { captures = items; paintCaptures(); } else if (c === 'goals') { goals = items; paintGoals(); } else if (c === 'wins') { wins = items; paintGoals(); } else if (c === 'resets') { resets = items; paintResets(); } else if (c === 'people') { people = items; paintPeople(); paintCalendar(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
+      if (c === 'bills') { bills = items; paintBills(); paintBudget(); paintCalendar(); } else if (c === 'events') { events = items; paintCalendar(); paintWellness(); paintGuard(); } else if (c === 'jobs') { jobs = items; paintWork(); paintCalendar(); } else if (c === 'shifts') { shifts = items; paintWork(); paintCalendar(); } else if (c === 'checkins') { checkins = items; paintWellness(); } else if (c === 'meals') { meals = items; paintMeals(); } else if (c === 'groceries') { groceries = items; paintMeals(); } else if (c === 'favorites') { favorites = items; paintMeals(); } else if (c === 'chores') { chores = items; paintHouse(); } else if (c === 'supplies') { supplies = items; paintHouse(); } else if (c === 'paychecks') { paychecks = items; paintBudget(); } else if (c === 'spending') { spending = items; paintBudget(); } else if (c === 'savings') { savings = items; paintSavings(); } else if (c === 'debts') { debts = items; paintDebts(); } else if (c === 'wants') { wants = items; paintWants(); } else if (c === 'notes') { notes = items; paintNotes(); } else if (c === 'captures') { captures = items; paintCaptures(); } else if (c === 'goals') { goals = items; paintGoals(); } else if (c === 'wins') { wins = items; paintGoals(); } else if (c === 'resets') { resets = items; paintResets(); } else if (c === 'people') { people = items; paintPeople(); paintCalendar(); } else if (c === 'packing') { packing = items; paintGuard(); } else if (c === 'guardnotes') { guardnotes = items; paintGuard(); } else if (c === 'carlog') { carlog = items; paintCar(); paintCalendar(); } else if (c === 'gas') { gas = items; paintCar(); paintBudget(); } else if (c === 'pets') { pets = items; paintPets(); paintCalendar(); } else if (c === 'care') { care = items; paintPets(); paintCalendar(); } else if (c === 'tasks') { tasks = items; paintTasks(); } else { braindump = items; paintDump(); }
       paintSummary();
     }));
   });

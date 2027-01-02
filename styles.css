@@ -84,3 +84,5 @@ progress::-webkit-progress-bar{background:color-mix(in srgb,var(--accent) 22%,tr
 input[type=search]{width:100%;margin:.6rem 0}li.capture{flex-wrap:wrap}li.capture .text{flex:1 1 100%}
 .safe{text-align:center;border:2px dashed var(--accent);border-radius:16px;padding:.5rem;margin:.8rem 0}.safe p{margin:.2rem}.goalrow{border-top:1px dashed var(--accent);padding:.6rem 0}
 .tag{font-size:.75rem;border:1px solid var(--accent);border-radius:99px;padding:0 .5rem;margin-left:.5rem}
+.links{display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:.8rem}.linkchip{display:inline-flex;align-items:center;min-height:44px;padding:.3rem 1rem;border:1.5px solid var(--accent);border-radius:99px;color:inherit;text-decoration:none;font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.linkchip.plain{opacity:.75;border-style:dashed}

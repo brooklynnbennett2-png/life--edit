@@ -192,6 +192,7 @@ function homePage(main) {
         h('p', { class: 'soft' }, energy === 'low' ? 'Small counts. Water, something to eat, and one tiny thing is enough.'
           : energy ? 'Saved for today.' : 'No wrong answer.'),
         h('p', { class: 'fine' }, 'Low shows only your essentials.')),
+      card('My wishlist', h('div', { id: 'homewants' }), h('div', { class: 'row' }, h('button', { onclick: () => wantForm() }, '+ Add'), h('a', { class: 'btn', href: '#go-money' }, 'Waiting room'))),
       h('section', { class: 'card wide' }, h('h2', {}, 'Today’s schedule'), h('ul', { id: 'homeagenda' }), h('a', { class: 'btn', href: '#go-calendar' }, 'Open calendar')),
       h('section', { class: 'card wide' }, h('h2', {}, 'Today'), h('div', { class: 'todaylist' })),
       card('Payday', pay
@@ -212,7 +213,7 @@ function homePage(main) {
           input.value = ''; store.add('braindump', { text, done: false, created: Date.now() });
         } }, input, h('button', { type: 'submit' }, 'Add')),
         h('ul', { id: 'dumplist' }))));
-  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar(); paintPeople(); paintGoals(); paintBudget();
+  paintDump(); paintBills(); paintTasks(); paintCalendar(); paintMeals(); paintHouse(); paintPets(); paintCar(); paintPeople(); paintGoals(); paintBudget(); paintWants();
 }
 
 function paintDump() {
@@ -260,7 +261,13 @@ function moneyPage(main) {
     h('section', { class: 'card wide' }, h('h2', {}, 'Spending log'), h('div', { class: 'row' }, h('button', { onclick: () => spendForm() }, '+ Spending'), h('button', { class: 'ghost', onclick: () => spendForm(null, 'in') }, '+ Money in')),
       h('p', { class: 'fine' }, 'Gas you log on My Kicks counts here automatically. Bills are already counted, so don’t add them again.'), h('ul', { id: 'spendlist' })),
     h('section', { class: 'card wide' }, h('h2', {}, 'Waiting room'), h('p', { class: 'soft' }, 'Things you want, parked until the timing is right. Not a no, just not yet.'),
-      h('button', { onclick: () => wantForm() }, '+ Add something'), h('div', { id: 'wantlist' })),
+      h('form', { class: 'row', onsubmit: e => {
+        e.preventDefault();
+        const input = e.target.querySelector('input'), url = fullLink(input.value);
+        if (!url) { input.setCustomValidity('Paste a web link here, or tap “Add something”.'); input.reportValidity(); return; }
+        input.value = ''; wantForm(null, url);
+      } }, h('input', { 'aria-label': 'Paste a link to save', placeholder: 'Paste a link', inputmode: 'url', autocapitalize: 'none', autocorrect: 'off', maxlength: 2000, oninput: e => e.target.setCustomValidity('') }), h('button', { type: 'submit' }, 'Save link')),
+      h('button', { class: 'ghost', onclick: () => wantForm() }, '+ Add something'), h('div', { id: 'wantlist' })),
     h('section', { class: 'card wide' }, h('h2', {}, 'Savings goals'), h('button', { onclick: () => savingForm() }, '+ Add a goal'), h('div', { id: 'savinglist' })),
     h('section', { class: 'card wide' }, h('h2', {}, 'Debts and car loan'), h('div', { class: 'row' }, h('button', { onclick: () => debtForm(null, true) }, '+ Car loan'), h('button', { class: 'ghost', onclick: () => debtForm() }, '+ Other debt')),
       h('div', { id: 'debtlist' }), h('p', { class: 'fine' }, 'Payoff dates and interest are estimates for learning, not financial advice. Your lender’s statement is the official number.'))));
@@ -456,20 +463,27 @@ function paintBudget() {
 
 /* ---------- waiting room ---------- */
 const WAITS = [['0', 'No waiting time'], ['2', 'Sleep on it (2 days)'], ['14', 'Until about next payday (2 weeks)'], ['30', '30 days']];
-const webLink = v => /^https?:\/\/\S+$/i.test(v || '') ? v : '';
+// Accepts "google.com" as well as a full address, and only ever opens web pages.
+function fullLink(value) {
+  const v = String(value || '').trim();
+  if (!v || /\s/.test(v)) return '';
+  const url = /^[a-z][a-z0-9+.-]*:/i.test(v) ? v : 'https://' + v;
+  return /^https?:\/\/[^/]+\.[^/]+/i.test(url) && url.length <= 2000 ? url : '';
+}
 
-function wantForm(want) {
-  const name = h('input', { value: want?.name || '', required: true, maxlength: 80 }), price = dollars(want?.cents, { required: true, min: '0.01' });
+function wantForm(want, pasted) {
+  const name = h('input', { value: want?.name || '', required: true, maxlength: 80 }), price = dollars(want?.cents);
   const kind = select(want?.need ? 'need' : 'want', [['want', 'Want'], ['need', 'Need soon']]);
   const wait = select(String(want?.wait ?? 14), WAITS);
-  const link = h('input', { type: 'url', value: want?.link || '', maxlength: 500, placeholder: 'https://…' });
+  const link = h('input', { value: want?.link || pasted || '', maxlength: 2000, inputmode: 'url', autocapitalize: 'none', autocorrect: 'off', placeholder: 'Paste the link here', oninput: e => e.target.setCustomValidity('') });
   const note = h('input', { value: want?.note || '', maxlength: 200 });
   dialogForm(want ? 'Edit' : 'Add to the waiting room', () => {
-    const data = { name: name.value.trim(), cents: toCents(price.value), need: kind.value === 'need', wait: Number(wait.value), link: webLink(link.value.trim()), note: note.value.trim(),
+    if (link.value.trim() && !fullLink(link.value)) { link.setCustomValidity('That does not look like a web link.'); link.reportValidity(); return false; }
+    const data = { name: name.value.trim(), cents: toCents(price.value), need: kind.value === 'need', wait: Number(wait.value), link: fullLink(link.value), note: note.value.trim(),
       added: want?.added || toKey(), status: want?.status || '', closed: want?.closed || '' };
-    if (!data.name || !data.cents) return false;
+    if (!data.name) return false;
     want ? store.put('wants', want.id, data) : store.add('wants', data);
-  }, field('What is it?', name), field('About how much ($)', price), field('Want or need', kind), field('Wait at least', wait), field('Link (optional)', link), field('Why you want it (optional)', note));
+  }, field('What is it?', name), field('Link (optional)', link), field('About how much ($, optional)', price), field('Want or need', kind), field('Wait at least', wait), field('Why you want it (optional)', note));
 }
 
 function buyWant(w) {
@@ -485,7 +499,17 @@ function buyWant(w) {
   }, field('What you paid ($)', amount), field('Category', category), h('label', { class: 'check' }, log, 'Take it from this paycheck'));
 }
 
+const seeIt = (w, label) => h('a', { class: 'linkchip', href: fullLink(w.link), target: '_blank', rel: 'noopener noreferrer' }, label);
+function paintHomeWants() {
+  const box = document.getElementById('homewants');
+  if (!box) return;
+  const list = wants.filter(w => !w.status).sort((a, b) => b.need - a.need || b.added.localeCompare(a.added));
+  box.replaceChildren(...(list.length ? [h('div', { class: 'links' }, list.slice(0, 8).map(w => fullLink(w.link) ? seeIt(w, '🔗 ' + w.name) : h('span', { class: 'linkchip plain' }, w.name))),
+    list.length > 8 && h('p', { class: 'fine' }, `and ${list.length - 8} more`)].filter(Boolean) : [h('p', { class: 'empty' }, 'Save things you want, with their links, to find them again.')]));
+}
+
 function paintWants() {
+  paintHomeWants();
   const box = document.getElementById('wantlist');
   if (!box) return;
   const now = currentPeriod(), b = now && budget(now, budgetData()), safe = b && b.pay ? b.safe : null;
@@ -495,12 +519,12 @@ function paintWants() {
   const skipped = done.filter(w => w.status === 'skipped').reduce((n, w) => n + w.cents, 0);
   box.replaceChildren(...(waiting.length ? waiting.map(w => {
     const ready = addDays(w.added, w.wait), left = dayNumber(ready) - dayNumber(toKey());
-    const status = left > 0 ? `Waiting until ${short(ready)}` : safe === null ? 'Wait is over. Enter your paycheck to see if it fits.'
+    const status = !w.cents ? (left > 0 ? `Waiting until ${short(ready)}` : 'Add a price to see if it fits.') : left > 0 ? `Waiting until ${short(ready)}` : safe === null ? 'Wait is over. Enter your paycheck to see if it fits.'
       : w.cents <= safe ? 'Wait is over, and it fits in safe to spend.' : `Not yet: ${money(w.cents - Math.max(0, safe))} more than safe to spend.`;
-    return h('div', { class: 'goalrow' }, h('h3', {}, w.name, w.need && h('span', { class: 'tag' }, 'need')), h('p', {}, `${money(w.cents)} · ${status}`),
-      w.note && h('p', { class: 'fine notes' }, w.note), webLink(w.link) && h('p', {}, h('a', { href: w.link, target: '_blank', rel: 'noopener noreferrer' }, 'See it ›')),
+    return h('div', { class: 'goalrow' }, h('h3', {}, w.name, w.need && h('span', { class: 'tag' }, 'need')), h('p', {}, (w.cents ? money(w.cents) + ' · ' : '') + status),
+      w.note && h('p', { class: 'fine notes' }, w.note), fullLink(w.link) && h('p', {}, seeIt(w, '🔗 Open link')),
       h('div', { class: 'row' }, h('button', { 'aria-label': 'Bought ' + w.name, onclick: () => buyWant(w) }, 'Bought it'),
-        !savings.some(g => g.name === w.name) && h('button', { class: 'ghost', 'aria-label': 'Save up for ' + w.name, onclick: () => { store.add('savings', { name: w.name, target: w.cents, date: '', entries: [] }); toast('Added to savings goals.'); paintWants(); } }, 'Save for it'),
+        w.cents > 0 && !savings.some(g => g.name === w.name) && h('button', { class: 'ghost', 'aria-label': 'Save up for ' + w.name, onclick: () => { store.add('savings', { name: w.name, target: w.cents, date: '', entries: [] }); toast('Added to savings goals.'); paintWants(); } }, 'Save for it'),
         h('button', { class: 'ghost', 'aria-label': 'Let go of ' + w.name, onclick: () => store.update('wants', w.id, { status: 'skipped', closed: toKey() }) }, 'Let it go'),
         h('button', { class: 'ghost', 'aria-label': 'Edit ' + w.name, onclick: () => wantForm(w) }, '✎'), remove(w)));
   }) : [h('p', { class: 'empty' }, 'Nothing waiting.')]),
@@ -1830,8 +1854,8 @@ export function cleanBackup(json) {
   const debts = (json.data.debts || []).filter(x => ok(x) && typeof x.name === 'string')
     .map(x => ({ id: x.id, name: str(x.name, 60), car: !!x.car, balance: cents(x.balance), apr: Number(x.apr) >= 0 && Number(x.apr) <= 100 ? Number(x.apr) : 0, min: cents(x.min), extra: cents(x.extra), term: cents(x.term), day: cents(x.day),
       payments: (Array.isArray(x.payments) ? x.payments : []).filter(e => day(e?.date)).map(e => ({ date: e.date, cents: cents(e.cents), before: cents(e.before) })) }));
-  const wants = (json.data.wants || []).filter(x => ok(x) && typeof x.name === 'string' && cents(x.cents) && day(x.added))
-    .map(x => ({ id: x.id, name: str(x.name, 80), cents: x.cents, need: !!x.need, wait: [0, 2, 14, 30].includes(x.wait) ? x.wait : 0, link: webLink(str(x.link, 500)), note: str(x.note, 200), added: x.added, status: ['bought', 'skipped'].includes(x.status) ? x.status : '', closed: day(x.closed) ? x.closed : '' }));
+  const wants = (json.data.wants || []).filter(x => ok(x) && typeof x.name === 'string' && day(x.added))
+    .map(x => ({ id: x.id, name: str(x.name, 80), cents: cents(x.cents), need: !!x.need, wait: [0, 2, 14, 30].includes(x.wait) ? x.wait : 0, link: fullLink(x.link), note: str(x.note, 200), added: x.added, status: ['bought', 'skipped'].includes(x.status) ? x.status : '', closed: day(x.closed) ? x.closed : '' }));
   const p = json.data.profile || {}, profile = {};
   for (const k of ['onboarded', 'name', 'payAnchor', 'mode', 'accent', 'customAccent', 'season', 'hidden', 'collapsed', 'taxPct', 'actualPay'])
     if (p[k] !== undefined) profile[k] = p[k];
